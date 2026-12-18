@@ -1,0 +1,52 @@
+{
+  "name": "Transit ETA",
+  "short_name": "Transit ETA",
+  "description": "Live multi-modal Bus, Minibus, MTR, Light Rail, Tram and Ferry ETAs and journey planner.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#141414",
+  "theme_color": "#22B8CF",
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "./favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ],
+  "screenshots": [
+    {
+      "src": "./screenshots/desktop-routes-dark.png",
+      "sizes": "1280x800",
+      "type": "image/png",
+      "form_factor": "wide",
+      "label": "Transit ETA Desktop View (Hong Kong 4,188 routes + live map)"
+    },
+    {
+      "src": "./screenshots/mobile-bus-sliders-dark.png",
+      "sizes": "390x844",
+      "type": "image/png",
+      "form_factor": "narrow",
+      "label": "Transit ETA Mobile View (Horizontal chip sliders + T9 keypad)"
+    }
+  ]
+}

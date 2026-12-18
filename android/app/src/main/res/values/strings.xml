@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Transit ETA</string>
+    <string name="title_activity_main">Transit ETA</string>
+    <string name="package_name">hk.leung.transiteta</string>
+    <string name="custom_url_scheme">hk.leung.transiteta</string>
+</resources>

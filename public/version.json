@@ -1,0 +1,6 @@
+{
+  "version": "1.0.1",
+  "versionCode": 2,
+  "package": "hk.leung.transiteta",
+  "notes": "Transit ETA v1.0.1 - verified basemaps, stacking isolation, collision-free stop leaders, and UI polish"
+}

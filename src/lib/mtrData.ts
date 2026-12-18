@@ -1,4 +1,5 @@
-import type { MtrLine, MtrStation } from '../types'
+export interface MtrLine { code: string; name_tc: string; name_en: string; color: string }
+export interface MtrStation { code: string; name_tc: string; name_en: string; line: string }
 
 export const MTR_LINES: MtrLine[] = [
   { code: 'AEL', name_tc: '機場快綫', name_en: 'Airport Express', color: '#00888A' },

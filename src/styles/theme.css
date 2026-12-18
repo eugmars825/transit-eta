@@ -1,0 +1,607 @@
+/* Transit ETA - Graphite Query Design System
+ * All theme tokens and Graphite Query utility classes live exclusively in this file.
+ * Primary Mode (Dark): Canvas (#141414) / Grid (#1E2122) / Module (#1F1F1F) / Ink (#F5F5F3)
+ * Light Mode: Canvas (#F2F2F0) / Grid (#E4E4E1) / Module (#FFFFFF) / Ink (#141414)
+ * Single Accent: Teal (#22B8CF) with Teal Ink (#0B2A30)
+ */
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Verbatim Graphite Query Dark Palette (DESIGN.md) */
+  --gq-canvas: #141414;
+  --gq-grid: #1E2122;
+  --gq-module: #1F1F1F;
+  --gq-chip: #2A2C2D;
+  --gq-hairline: #2B2B2B;
+  --gq-outline: #4A4A4A;
+  --gq-ink: #F5F5F3;
+  --gq-text: #D9D9D6;
+  --gq-secondary: #9A9A97;
+  --gq-tertiary: #6A6A68;
+
+  /* Verbatim Graphite Query Accent */
+  --gq-teal: #22B8CF;
+  --gq-teal-ink: #0B2A30;
+  --gq-teal-dim: rgba(34, 184, 207, 0.22);
+
+  /* Semantic Surface & Text Aliases (WCAG AA >= 4.5:1 text, >= 3.0:1 UI) */
+  --bg-canvas: var(--gq-canvas);
+  --bg-surface: var(--gq-module);
+  --bg-surface-alt: var(--gq-chip);
+  --bg-surface-elevated: var(--gq-module);
+  --bg-selected: var(--gq-chip);
+  --bg-hover: var(--gq-chip);
+
+  --text-primary: var(--gq-ink);
+  --text-body: var(--gq-text);
+  --text-secondary: var(--gq-secondary);
+  --text-muted: var(--gq-secondary);
+
+  /* Borders & Focus */
+  --border-hairline: var(--gq-hairline);
+  --border-outline: var(--gq-outline);
+  --border-strong: #767673;
+  --focus-ring: var(--gq-ink);
+
+  /* Accent (Teal is NEVER used as text on dark graphite) */
+  --accent-primary: var(--gq-ink);
+  --accent-hover: var(--gq-text);
+  --accent-solid: var(--gq-teal);
+  --accent-solid-text: var(--gq-teal-ink);
+  --accent-soft: var(--gq-chip);
+  --accent-soft-text: var(--gq-ink);
+
+  /* Monochrome Status (no red/green text; paired with 5px Teal/Ink dots) */
+  --status-live: var(--gq-ink);
+  --status-live-bg: var(--gq-chip);
+  --status-warn: var(--gq-text);
+  --status-warn-bg: var(--gq-chip);
+  --status-error: var(--gq-ink);
+  --status-error-bg: var(--gq-chip);
+
+  /* Map & Leaflet Tokens */
+  --map-route-stroke: var(--gq-teal);
+  --map-route-casing: var(--gq-canvas);
+  --map-dot-fill: var(--gq-teal);
+  --map-dot-stroke: var(--gq-canvas);
+  --map-badge-bg: var(--gq-ink);
+  --map-badge-text: var(--gq-canvas);
+  --map-leader-stroke: var(--gq-ink);
+  --map-selected-halo: rgba(34, 184, 207, 0.28);
+  --map-gps-fill: var(--gq-teal);
+  --map-gps-ring: var(--gq-teal-dim);
+
+  /* Shadows forbidden on Graphite Query modules/controls */
+  --shadow-floating: none;
+  --shadow-sheet: none;
+
+  /* Layout & Safe-Area Metrics */
+  --gq-radius: 10px;
+  --rail-width: 96px;
+  --bottom-bar-max: 520px;
+  --bottom-bar-height: 64px;
+  --pane-pad-right: 20px;
+  --scroll-end-gap: 28px;
+  --header-top-inset: calc(14px + env(safe-area-inset-top, 0px));
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+
+  /* Verbatim Graphite Query Light Palette (DESIGN.md) */
+  --gq-canvas: #F2F2F0;
+  --gq-grid: #E4E4E1;
+  --gq-module: #FFFFFF;
+  --gq-chip: #ECECEA;
+  --gq-hairline: #DADAD7;
+  --gq-outline: #B9B9B6;
+  --gq-ink: #141414;
+  --gq-text: #2B2B2B;
+  --gq-secondary: #6E6E6E;
+  --gq-tertiary: #9A9A9A;
+
+  /* Verbatim Graphite Query Accent */
+  --gq-teal: #22B8CF;
+  --gq-teal-ink: #0B2A30;
+  --gq-teal-dim: rgba(34, 184, 207, 0.22);
+
+  /* Semantic Surface & Text Aliases (WCAG AA >= 4.5:1 text, >= 3.0:1 UI) */
+  --bg-canvas: var(--gq-canvas);
+  --bg-surface: var(--gq-module);
+  --bg-surface-alt: var(--gq-chip);
+  --bg-surface-elevated: var(--gq-module);
+  --bg-selected: var(--gq-chip);
+  --bg-hover: var(--gq-chip);
+
+  --text-primary: var(--gq-ink);
+  --text-body: var(--gq-text);
+  --text-secondary: #525250;
+  --text-muted: #5E5E5E;
+
+  /* Borders & Focus */
+  --border-hairline: var(--gq-hairline);
+  --border-outline: var(--gq-outline);
+  --border-strong: #858582;
+  --focus-ring: var(--gq-ink);
+
+  /* Accent */
+  --accent-primary: var(--gq-ink);
+  --accent-hover: var(--gq-text);
+  --accent-solid: var(--gq-teal);
+  --accent-solid-text: var(--gq-teal-ink);
+  --accent-soft: var(--gq-chip);
+  --accent-soft-text: var(--gq-ink);
+
+  /* Monochrome Status (no red/green text; paired with 5px Teal/Ink dots) */
+  --status-live: var(--gq-ink);
+  --status-live-bg: var(--gq-chip);
+  --status-warn: var(--gq-text);
+  --status-warn-bg: var(--gq-chip);
+  --status-error: var(--gq-ink);
+  --status-error-bg: var(--gq-chip);
+
+  /* Map & Leaflet Tokens */
+  --map-route-stroke: var(--gq-teal);
+  --map-route-casing: var(--gq-module);
+  --map-dot-fill: var(--gq-teal);
+  --map-dot-stroke: var(--gq-module);
+  --map-badge-bg: var(--gq-ink);
+  --map-badge-text: var(--gq-module);
+  --map-leader-stroke: var(--gq-ink);
+  --map-selected-halo: rgba(34, 184, 207, 0.28);
+  --map-gps-fill: var(--gq-teal);
+  --map-gps-ring: var(--gq-teal-dim);
+
+  --shadow-floating: none;
+  --shadow-sheet: none;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  width: 100%;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: "SF Pro Display", "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang HK", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
+  font-weight: 400;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overflow: hidden;
+}
+
+/* Graphite Query Typography Constraint: weights 200 / 300 / 400 / 500 only (no 600+) */
+strong,
+b,
+h1,
+h2,
+h3,
+h4,
+th {
+  font-weight: 500;
+}
+
+::selection {
+  background: var(--gq-teal-dim);
+  color: var(--gq-ink);
+}
+
+/* Interaction Affordances */
+a[href],
+button,
+summary,
+select,
+label[for],
+input[type="checkbox"],
+input[type="radio"],
+[role="button"],
+[role="tab"],
+[role="switch"] {
+  cursor: pointer;
+}
+
+button:disabled,
+[aria-disabled="true"],
+.gq-disabled {
+  cursor: not-allowed;
+  opacity: 0.42;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+/* ============================================================================
+ * Graphite Query Utility Primitives
+ * ========================================================================== */
+
+.gq-canvas {
+  background-color: var(--gq-canvas);
+  background-image:
+    linear-gradient(to right, var(--gq-grid) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--gq-grid) 1px, transparent 1px);
+  background-size: 24px 24px;
+  background-position: 0 0;
+}
+
+.gq-module {
+  background-color: var(--gq-module);
+  border-radius: var(--gq-radius);
+  padding: 18px;
+  border: none;
+  box-shadow: none;
+}
+
+.gq-accent-serif {
+  font-family: "New York", "Iowan Old Style", Georgia, "Noto Serif TC", "Songti TC", serif;
+  font-style: italic;
+  font-weight: 400;
+  letter-spacing: -0.035em;
+}
+
+.gq-mono,
+.tabular-nums {
+  font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Chips: flat filled / outlined / selected (outline-in-Ink) */
+.gq-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--gq-chip);
+  color: var(--gq-text);
+  border: 1px solid transparent;
+  border-radius: var(--gq-radius);
+  padding: 9px 12px;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.2;
+  transition: opacity 160ms ease, transform 160ms ease, border-color 160ms ease;
+}
+
+.gq-chip--outlined {
+  background: transparent;
+  border-color: var(--gq-outline);
+  color: var(--gq-text);
+}
+
+.gq-chip--selected {
+  background: transparent;
+  border-color: var(--gq-ink);
+  color: var(--gq-ink);
+}
+
+/* Outlined Text Fields (never filled, 6px radius) */
+.gq-field {
+  border: 1px solid var(--gq-outline);
+  border-radius: var(--gq-radius);
+  background: transparent;
+  color: var(--gq-ink);
+  transition: border-color 160ms ease, opacity 160ms ease;
+}
+
+.gq-field::placeholder {
+  color: var(--gq-secondary);
+}
+
+.gq-field:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.gq-field:focus,
+.gq-field:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-color: var(--gq-ink);
+}
+
+.gq-field:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+/* Action Pills (54px / >=48px touch targets, paired 50/50) */
+.gq-pill-primary,
+.gq-pill-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: var(--gq-radius);
+  min-height: 48px;
+  padding: 0 20px;
+  font-size: 17px;
+  line-height: 1.2;
+  transition: opacity 160ms ease, transform 160ms ease, border-color 160ms ease;
+}
+
+.gq-pill-primary {
+  background: var(--gq-teal);
+  color: var(--gq-teal-ink);
+  font-weight: 500;
+  border: 1px solid transparent;
+}
+
+.gq-pill-ghost {
+  background: transparent;
+  color: var(--gq-ink);
+  font-weight: 400;
+  border: 1px solid var(--gq-outline);
+}
+
+/* 5px Status Indicator Dots (live = Teal, scheduled = Ink) */
+.gq-dot-live {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  background: var(--gq-teal);
+  flex-shrink: 0;
+}
+
+.gq-dot-sched {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  background: var(--gq-ink);
+  flex-shrink: 0;
+}
+
+/* Floating Bottom Navigation Capsule */
+.gq-tab-capsule {
+  background: var(--gq-module);
+  border: 1px solid var(--gq-hairline);
+  border-radius: var(--gq-radius);
+  box-shadow: none;
+}
+
+/* 5 Interactive States: default, hover, active, focus-visible, disabled */
+.gq-chip:hover:not(:disabled):not([aria-disabled="true"]),
+.gq-pill-primary:hover:not(:disabled):not([aria-disabled="true"]),
+.gq-pill-ghost:hover:not(:disabled):not([aria-disabled="true"]),
+.gq-interactive:hover:not(:disabled):not([aria-disabled="true"]) {
+  opacity: 0.88;
+}
+
+.gq-chip--outlined:hover:not(:disabled):not([aria-disabled="true"]),
+.gq-pill-ghost:hover:not(:disabled):not([aria-disabled="true"]) {
+  border-color: var(--gq-ink);
+  opacity: 1;
+}
+
+.gq-chip:active:not(:disabled):not([aria-disabled="true"]),
+.gq-pill-primary:active:not(:disabled):not([aria-disabled="true"]),
+.gq-pill-ghost:active:not(:disabled):not([aria-disabled="true"]),
+.gq-interactive:active:not(:disabled):not([aria-disabled="true"]) {
+  opacity: 0.6;
+  transform: scale(0.985);
+}
+
+.gq-chip:focus-visible,
+.gq-pill-primary:focus-visible,
+.gq-pill-ghost:focus-visible,
+.gq-interactive:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.gq-chip:disabled,
+.gq-chip[aria-disabled="true"],
+.gq-pill-primary:disabled,
+.gq-pill-primary[aria-disabled="true"],
+.gq-pill-ghost:disabled,
+.gq-pill-ghost[aria-disabled="true"],
+.gq-interactive:disabled,
+.gq-interactive[aria-disabled="true"] {
+  opacity: 0.42;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+/* 60fps Blur-Fade Entrance (GPU-composited opacity + transform) */
+.gq-blur-fade {
+  animation: gq-blur-fade-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: opacity, transform;
+}
+
+@keyframes gq-blur-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* Hidden scrollbars without box clipping */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* Tap Pulse overlay portal (380ms directional travel, ghost-finish on unmount) */
+#tap-pulse-portal {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9999;
+  overflow: hidden;
+}
+
+.tap-pulse-ghost {
+  position: fixed;
+  pointer-events: none;
+  overflow: hidden;
+  border-radius: inherit;
+}
+
+.tap-pulse-ripple {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--gq-teal) 18%, transparent) 45%,
+    color-mix(in srgb, var(--gq-teal) 32%, transparent) 65%,
+    transparent 100%
+  );
+  transform: translateX(-100%);
+  animation: tap-pulse-travel 380ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes tap-pulse-travel {
+  0% {
+    transform: translateX(-90%);
+    opacity: 0.95;
+  }
+  70% {
+    transform: translateX(35%);
+    opacity: 0.85;
+  }
+  100% {
+    transform: translateX(100%);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gq-blur-fade {
+    animation: none;
+    will-change: auto;
+  }
+  .gq-chip,
+  .gq-field,
+  .gq-pill-primary,
+  .gq-pill-ghost,
+  .gq-interactive {
+    transition: none;
+  }
+  .gq-chip:active,
+  .gq-pill-primary:active,
+  .gq-pill-ghost:active,
+  .gq-interactive:active {
+    transform: none;
+  }
+  .tap-pulse-ripple {
+    transform: none;
+    background: color-mix(in srgb, var(--gq-teal) 22%, transparent);
+    animation: tap-pulse-flash 180ms ease-out forwards;
+  }
+  @keyframes tap-pulse-flash {
+    0% { opacity: 0.9; }
+    100% { opacity: 0; }
+  }
+  * {
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Dark map label legibility lift */
+.dark-map-ref-tile {
+  filter: brightness(1.72) contrast(1.28);
+}
+
+.dark-map-landsd-labels {
+  filter: grayscale(1) invert(1) brightness(1.65) contrast(1.28);
+  opacity: 0.94;
+}
+
+/* Trap Leaflet internal z-index inside map box */
+.transit-map-root {
+  isolation: isolate;
+  z-index: 0;
+}
+
+/* Leaflet overrides: flat Graphite Query hairline styling, zero shadows */
+.leaflet-container {
+  background: var(--bg-canvas);
+  font-family: inherit;
+  z-index: 0 !important;
+}
+
+.leaflet-control-zoom {
+  border: 1px solid var(--border-hairline) !important;
+  border-radius: var(--gq-radius) !important;
+  overflow: hidden;
+  box-shadow: none !important;
+}
+
+.leaflet-control-zoom a {
+  width: 32px !important;
+  height: 32px !important;
+  line-height: 30px !important;
+  font-size: 16px !important;
+  font-weight: 400 !important;
+  color: var(--text-primary) !important;
+  background: var(--bg-surface) !important;
+  border-bottom: 1px solid var(--border-hairline) !important;
+}
+
+.leaflet-control-zoom a:last-child {
+  border-bottom: none !important;
+}
+
+.leaflet-control-zoom a:hover {
+  background: var(--bg-surface-alt) !important;
+}
+
+.leaflet-popup-content-wrapper {
+  background: var(--bg-surface) !important;
+  color: var(--text-primary) !important;
+  border: 1px solid var(--border-hairline) !important;
+  border-radius: var(--gq-radius) !important;
+  box-shadow: none !important;
+}
+
+.leaflet-popup-tip {
+  background: var(--bg-surface) !important;
+  box-shadow: none !important;
+}
+
+.leaflet-popup-content {
+  margin: 10px 14px;
+  font-size: 13px;
+}
+
+.leaflet-control-attribution {
+  font-size: 10px !important;
+  background: color-mix(in srgb, var(--bg-surface) 88%, transparent) !important;
+  color: var(--text-muted) !important;
+  border-top: 1px solid var(--border-hairline) !important;
+  border-left: 1px solid var(--border-hairline) !important;
+  padding: 1px 6px !important;
+}
+
+.leaflet-control-attribution a {
+  color: var(--text-secondary) !important;
+}
