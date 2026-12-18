@@ -243,22 +243,49 @@ def main():
                 page.wait_for_selector('[data-route-detail]')
                 page.wait_for_timeout(900)
 
-            # Audit 918 I & O, KMB 1 O, A41, 307, GMB 65K, A21 at 1180x820 Dark
+            # Audit 918 I & O, KMB 1 O, KMB 64K I, A41, 307, GMB 65K, A21, CTB 1 at 1180x820 Dark
             spider_targets = [
                 ("918", "KMB|918|I|1", 0, "918_I_1180_dark", "01-918-twopane-dark-1180.png"),
                 ("918", "KMB|918|O|1", 0, "918_O_1180_dark", None),
                 ("1", "KMB|1|O|1", 0, "KMB_1_O_1180_dark", "04-kmb1-dark-1180.png"),
+                ("64K", "KMB|64K|I|1", 0, "KMB_64K_I_1180_dark", None),
                 ("A41", "LWB|A41|O|1", 0, "LWB_A41_O_1180_dark", None),
                 ("307", "KMB|307|O|1", 0, "KMB_307_O_1180_dark", None),
                 ("65K", "GMB|NT|65K|2009081|1", 0, "GMB_65K_1180_dark", None),
                 ("A21", "CTB|A21|O|1", 0, "CTB_A21_O_1180_dark", None),
+                ("1", "CTB|1|O|1", 0, "CTB_1_O_1180_dark", None),
             ]
+            route_colors = {}
             for q, rno, ridx, label, shot in spider_targets:
                 open_route_by_search(q, rno, ridx)
+                rc = page.locator('[data-map-surface="route-detail"]').get_attribute("data-route-color")
+                route_colors[label] = rc
                 if label == "918_I_1180_dark":
                     # Verify provenance road-routed notice
                     summary["checks"]["918_road_routed_badge"] = page.locator('[data-provenance="road-routed"]').count() == 1
                     summary["checks"]["graphite_detail_1180"] = check_graphite_invariants(page)
+                if label == "KMB_64K_I_1180_dark":
+                    summary["checks"]["64K_I_official_badge"] = page.locator('[data-provenance="official"]').count() == 1
+                if label == "KMB_1_O_1180_dark":
+                    wait_for_stop1_eta(page)
+                    tog = page.locator('[data-eta-mode-toggle="true"]')
+                    if tog.count() > 0:
+                        pre_pressed = tog.first.get_attribute("aria-pressed")
+                        tog.first.click()
+                        page.wait_for_timeout(120)
+                        post_pressed = tog.first.get_attribute("aria-pressed")
+                        row_vals = [el.inner_text() for el in page.locator('[data-eta-row-value="true"]').all()]
+                        hero_val = page.locator('[data-hero-eta="true"]').first.inner_text() if page.locator('[data-hero-eta="true"]').count() > 0 else ""
+                        has_clock = any(re.search(r"\b\d{2}:\d{2}\b", txt or "") for txt in row_vals + [hero_val])
+                        tog.first.click()
+                        page.wait_for_timeout(80)
+                        restored_pressed = tog.first.get_attribute("aria-pressed")
+                        summary["checks"]["eta_mode_toggle"] = {
+                            "pre": pre_pressed,
+                            "post": post_pressed,
+                            "restored": restored_pressed,
+                            "hasClockFormat": has_clock or len(row_vals) == 0,
+                        }
                 if label == "GMB_65K_1180_dark":
                     # Circular GMB 65K must have NO Reverse button
                     summary["checks"]["gmb_65k_no_reverse"] = page.locator('[data-reverse-btn="true"]').count() == 0
@@ -297,6 +324,7 @@ def main():
 
                 page.click('[data-back-btn="true"]')
                 page.wait_for_selector('[data-route-search-input="true"]')
+            summary["checks"]["route_colors"] = route_colors
 
             # CTB >40-stop route (106) check: verify stop 42 opens & ETA settles cleanly
             open_route_by_search("106", "106", 0)
@@ -372,7 +400,7 @@ def main():
             summary["checks"]["keypad_390"] = kp_metrics
             pp.screenshot(path=str(FRAMES / "12-transit-keypad-390.png"))
 
-            # Verify Graphite horizontal chip slider + nudge arrows on Mode & Bus strips at 390x844
+            # Verify horizontal chip arrows on Mode & Bus strips at 390x844 (with ZERO visible scrollbar track bar)
             mode_slider = pp.locator('[data-chip-slider="true"]').first
             mode_track_count = mode_slider.locator('[data-chip-slider-track="true"]').count()
             mode_before_left = pp.evaluate("() => document.querySelector('[data-mode-tabs=\"true\"]').scrollLeft")
@@ -395,9 +423,9 @@ def main():
             pp.click('[data-mode-tab="all"]')
             pp.wait_for_timeout(120)
             summary["checks"]["chip_slider_390"] = {
-                "modeTrack": mode_track_count == 1,
+                "modeNoTrack": mode_track_count == 0,
                 "modeScrolled": mode_after_left > mode_before_left,
-                "busTrack": bus_track_count == 1,
+                "busNoTrack": bus_track_count == 0,
                 "busScrolled": bus_after_left > bus_before_left,
             }
 
@@ -697,7 +725,15 @@ def main():
     assert hbs["CTB"] >= 900 and hbs["NLB"] >= 100 and hbs["MTRB"] >= 50 and hbs["DB"] >= 35 and hbs["XB"] >= 20, f"HK bus counts too low: {hbs}"
     assert summary["checks"]["hk_bus_total"] >= 2500, f"Total HK bus routes too low: {summary['checks']['hk_bus_total']}"
     cs390 = summary["checks"]["chip_slider_390"]
-    assert cs390["modeTrack"] and cs390["modeScrolled"] and cs390["busTrack"] and cs390["busScrolled"], f"Chip slider failed at 390px: {cs390}"
+    assert cs390["modeNoTrack"] and cs390["modeScrolled"] and cs390["busNoTrack"] and cs390["busScrolled"], f"Chip slider failed at 390px: {cs390}"
+    assert summary["checks"].get("64K_I_official_badge") is True, "KMB 64K Inbound missing official provenance badge"
+    rc = summary["checks"].get("route_colors", {})
+    assert rc.get("918_I_1180_dark") == "#E2231A" and rc.get("KMB_64K_I_1180_dark") == "#E2231A", f"KMB color wrong: {rc}"
+    assert rc.get("LWB_A41_O_1180_dark") == "#F97316", f"LWB color wrong: {rc}"
+    assert rc.get("CTB_A21_O_1180_dark") == "#9B111E", f"Cityflyer color wrong: {rc}"
+    assert rc.get("CTB_1_O_1180_dark") == "#F5C400", f"Citybus yellow wrong: {rc}"
+    emt = summary["checks"].get("eta_mode_toggle")
+    assert emt and emt["pre"] == "false" and emt["post"] == "true" and emt["restored"] == "false" and emt["hasClockFormat"], f"ETA mode toggle failed: {emt}"
     cs = summary["checks"]["city_switcher_ui"]
     assert cs["autoGpsPresent"] is True and cs["cityOptions"] == 7 and cs["londonRoutesUi"] > 0, f"City switcher failed: {cs}"
     assert cs["londonGraphite"]["maxWeight"] <= 500 and cs["londonGraphite"]["accentCount"] == 1

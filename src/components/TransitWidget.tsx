@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import type { FavouriteItem, Lang, PhysicalStop } from '../types/transit';
+import type { EtaDisplayMode, FavouriteItem, Lang, PhysicalStop } from '../types/transit';
 import type { ReferenceStore } from '../lib/dataStore';
-import { fetchPhysicalStopBoard, type StopBoardRow } from '../lib/liveEta';
+import { fetchPhysicalStopBoard, formatEtaCompact, type StopBoardRow } from '../lib/liveEta';
 import { COPY, OPERATOR_LABELS, pickText } from '../lib/i18n';
 import { AsteriskIcon, PinIcon, RefreshIcon } from './Icons';
 import { GraphiteModule, GraphitePillPair } from './GraphitePrimitives';
@@ -9,11 +9,19 @@ import { GraphiteModule, GraphitePillPair } from './GraphitePrimitives';
 interface TransitWidgetProps {
   store: ReferenceStore;
   lang: Lang;
+  etaDisplayMode?: EtaDisplayMode;
+  onToggleEtaDisplayMode?: () => void;
   favourites: FavouriteItem[];
   onClose?: () => void;
 }
 
-export const TransitWidget: React.FC<TransitWidgetProps> = ({ store, lang, favourites, onClose }) => {
+export const TransitWidget: React.FC<TransitWidgetProps> = ({
+  store,
+  lang,
+  etaDisplayMode = 'countdown',
+  favourites,
+  onClose,
+}) => {
   const c = COPY[lang];
   const pinned = favourites.filter((f) => f.kind === 'stop' && f.pinned);
   const [boards, setBoards] = useState<Record<string, StopBoardRow[]>>({});
@@ -138,7 +146,7 @@ export const TransitWidget: React.FC<TransitWidgetProps> = ({ store, lang, favou
                         </div>
                         <span className="gq-mono" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0, color: 'var(--gq-ink)' }}>
                           <span className={isLive ? 'gq-dot-live' : 'gq-dot-sched'} aria-hidden="true" />
-                          <span>{r.nextMinutes != null ? `${r.nextMinutes}m` : c.etaUnavailable}</span>
+                          <span>{firstEta ? formatEtaCompact(firstEta, lang, etaDisplayMode) : c.etaUnavailable}</span>
                         </span>
                       </div>
                     );

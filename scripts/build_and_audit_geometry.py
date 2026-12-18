@@ -90,6 +90,39 @@ def simplify_dp(pts: list[list[float]], tol_m: float = 2.5) -> list[list[float]]
     return [[round(pts[i][0], 5), round(pts[i][1], 5)] for i in range(len(pts)) if keep[i]]
 
 
+def simplify_preserving_stops(pts: list[list[float]], stop_v: list[int], tol_m: float = 3.5) -> list[list[float]]:
+    if len(pts) <= 2 or len(stop_v) < 2 or len(pts) <= len(stop_v):
+        return [[round(p[0], 6), round(p[1], 6)] for p in pts]
+    out: list[list[float]] = []
+    if stop_v[0] > 0:
+        pre = simplify_dp(pts[: stop_v[0] + 1], tol_m)
+        if pre:
+            pre[-1] = [round(pts[stop_v[0]][0], 6), round(pts[stop_v[0]][1], 6)]
+            out.extend(pre)
+    for idx_s in range(len(stop_v) - 1):
+        va, vb = stop_v[idx_s], stop_v[idx_s + 1]
+        if vb <= va:
+            sp = [round(pts[va][0], 6), round(pts[va][1], 6)]
+            if not out or out[-1] != sp:
+                out.append(sp)
+            continue
+        seg = simplify_dp(pts[va : vb + 1], tol_m)
+        seg[0] = [round(pts[va][0], 6), round(pts[va][1], 6)]
+        seg[-1] = [round(pts[vb][0], 6), round(pts[vb][1], 6)]
+        if out and out[-1] == seg[0]:
+            out.extend(seg[1:])
+        else:
+            out.extend(seg)
+    if stop_v[-1] < len(pts) - 1:
+        post = simplify_dp(pts[stop_v[-1] :], tol_m)
+        post[0] = [round(pts[stop_v[-1]][0], 6), round(pts[stop_v[-1]][1], 6)]
+        if out and out[-1] == post[0]:
+            out.extend(post[1:])
+        else:
+            out.extend(post)
+    return out if len(out) >= 2 else [[round(p[0], 6), round(p[1], 6)] for p in pts]
+
+
 def in_hk_bbox(pt: list[float]) -> bool:
     return 22.14 <= pt[0] <= 22.58 and 113.82 <= pt[1] <= 114.45
 
@@ -181,15 +214,30 @@ def osrm_route_multi(stops_pts: list[list[float]]) -> list[list[float]] | None:
 # ---------------------------------------------------------------------------
 print("[1/4] Loading reference data and official shape caches...")
 kmb = json.loads((DATA_DIR / "kmb.json").read_text("utf-8"))
+lwb = json.loads((DATA_DIR / "lwb.json").read_text("utf-8")) if (DATA_DIR / "lwb.json").exists() else {"routes": [], "stops": {}}
 ctb = json.loads((DATA_DIR / "ctb.json").read_text("utf-8"))
 nlb = json.loads((DATA_DIR / "nlb.json").read_text("utf-8"))
+mtrbus = json.loads((DATA_DIR / "mtrbus.json").read_text("utf-8")) if (DATA_DIR / "mtrbus.json").exists() else {"routes": [], "stops": {}}
+db = json.loads((DATA_DIR / "db.json").read_text("utf-8")) if (DATA_DIR / "db.json").exists() else {"routes": [], "stops": {}}
+pi = json.loads((DATA_DIR / "pi.json").read_text("utf-8")) if (DATA_DIR / "pi.json").exists() else {"routes": [], "stops": {}}
+xb = json.loads((DATA_DIR / "xb.json").read_text("utf-8")) if (DATA_DIR / "xb.json").exists() else {"routes": [], "stops": {}}
 gmb = json.loads((DATA_DIR / "gmb.json").read_text("utf-8"))
 mtr = json.loads((DATA_DIR / "mtr.json").read_text("utf-8"))
 lrt = json.loads((DATA_DIR / "lrt.json").read_text("utf-8"))
 tram = json.loads((DATA_DIR / "tram.json").read_text("utf-8"))
 ferry = json.loads((DATA_DIR / "ferry.json").read_text("utf-8"))
 
-mtr_shapes_raw: dict[str, list[list[list[float]]]] = json.loads((SHAPES_PUBLIC / "mtr.json").read_text("utf-8"))
+if (SHAPES_PUBLIC / "mtr.json").exists():
+    mtr_shapes_raw: dict[str, list[list[list[float]]]] = json.loads((SHAPES_PUBLIC / "mtr.json").read_text("utf-8"))
+elif (SHAPES_OUT / "mtr.json").exists():
+    _mtr_existing = json.loads((SHAPES_OUT / "mtr.json").read_text("utf-8"))
+    mtr_shapes_raw = {
+        k.split("|", 1)[1]: v.get("branches") or ([v["p"]] if v.get("p") else [])
+        for k, v in _mtr_existing.items()
+        if "|" in k
+    }
+else:
+    mtr_shapes_raw = {}
 rfl = json.loads((WORK / "routeFareList.json").read_text("utf-8"))["routeList"]
 
 # Map (co, route, bound, st) -> gtfsIds
@@ -208,6 +256,17 @@ gmb_file_cache: dict[str, list[dict[str, Any]]] = {}
 rwp_cache: dict[str, list[list[list[float]]]] = {}
 
 
+def _dedup_coords(raw_pts: list[list[float]], min_step_m: float = 2.0) -> list[list[float]]:
+    if len(raw_pts) <= 2:
+        return raw_pts
+    out = [raw_pts[0]]
+    for pt in raw_pts[1:-1]:
+        if hav_m(out[-1], pt) >= min_step_m:
+            out.append(pt)
+    out.append(raw_pts[-1])
+    return out
+
+
 def load_rwp(gid: str, bound: str) -> list[list[list[float]]]:
     key = f"{gid}-{bound}"
     if key in rwp_cache:
@@ -223,7 +282,8 @@ def load_rwp(gid: str, bound: str) -> list[list[list[float]]]:
         gtype = geom.get("type")
         coords = geom.get("coordinates") or []
         if gtype == "LineString" and len(coords) >= 2:
-            lines.append([[round(c[1], 5), round(c[0], 5)] for c in coords])
+            pts = [[round(c[1], 5), round(c[0], 5)] for c in coords]
+            lines.append(_dedup_coords(pts))
         elif gtype == "MultiLineString":
             merged: list[list[float]] = []
             for part in coords:
@@ -233,57 +293,56 @@ def load_rwp(gid: str, bound: str) -> list[list[list[float]]]:
                 if merged and hav_m(merged[-1], pts[0]) < 80:
                     merged.extend(pts[1:])
                 elif merged:
-                    lines.append(merged)
+                    lines.append(_dedup_coords(merged))
                     merged = pts
                 else:
                     merged = pts
             if len(merged) >= 2:
-                lines.append(merged)
+                lines.append(_dedup_coords(merged))
     rwp_cache[key] = lines
     return lines
 
 
 def gather_official_candidates(op: str, route: dict[str, Any]) -> list[tuple[list[list[float]], float]]:
-    """Return list of (polyline_pts, meta_bonus) from official sources."""
+    """Return list of (polyline_pts, meta_bonus) from official sources matching direction."""
     cands: list[tuple[list[list[float]], float]] = []
     rno = route["route"].upper()
     bound = route.get("bound", "O")
     st = str(route.get("serviceType", "1"))
 
-    if op in ("KMB", "CTB"):
-        for try_op in (op, "CTB" if op == "KMB" else "KMB"):
-            fk = f"{try_op}-{rno}"
-            if fk not in bus_file_cache:
-                fp = SHAPES_PUBLIC / "bus" / f"{fk}.json"
-                bus_file_cache[fk] = json.loads(fp.read_text("utf-8")).get("v", []) if fp.exists() else []
-            for v in bus_file_cache[fk]:
-                pts = v.get("p") or []
-                if len(pts) < 2:
-                    continue
-                bonus = 0.0
-                if try_op == op:
-                    bonus -= 40.0
-                if str(v.get("b", "")).upper() == bound:
-                    bonus -= 80.0
-                if str(v.get("st", "")) == st:
-                    bonus -= 60.0
-                cands.append((pts, bonus))
-                cands.append((list(reversed(pts)), bonus + 35.0))
-        for gid, b, r_st in rfl_gids.get((op, rno), []):
-            for try_b in (b, "O" if b == "I" else "I"):
-                for pts in load_rwp(gid, try_b):
-                    bonus = -70.0 if try_b == bound else 0.0
+    if op in ("KMB", "LWB", "CTB", "MTRB"):
+        lookup_ops = ("KMB", "LWB") if op == "LWB" else ("LRTFEEDER", "MTRB") if op == "MTRB" else (op,)
+        if op in ("KMB", "CTB"):
+            for try_op in (op, "CTB" if op == "KMB" else "KMB"):
+                fk = f"{try_op}-{rno}"
+                if fk not in bus_file_cache:
+                    fp = SHAPES_PUBLIC / "bus" / f"{fk}.json"
+                    bus_file_cache[fk] = json.loads(fp.read_text("utf-8")).get("v", []) if fp.exists() else []
+                for v in bus_file_cache[fk]:
+                    pts = v.get("p") or []
+                    if len(pts) < 2:
+                        continue
+                    bonus = 0.0
+                    if try_op == op:
+                        bonus -= 40.0
+                    if str(v.get("b", "")).upper() == bound:
+                        bonus -= 80.0
+                    if str(v.get("st", "")) == st:
+                        bonus -= 60.0
+                    cands.append((pts, bonus))
+        for lop in lookup_ops:
+            for gid, b, r_st in rfl_gids.get((lop, rno), []):
+                for pts in load_rwp(gid, b):
+                    bonus = -70.0 if b == bound else 0.0
                     if r_st == st:
                         bonus -= 50.0
                     cands.append((pts, bonus))
-                    cands.append((list(reversed(pts)), bonus + 35.0))
 
     elif op == "NLB":
         for gid, b, _ in rfl_gids.get(("NLB", rno), []):
-            for try_b in ("O", "I"):
+            for try_b in (b, "O" if b == "I" else "I"):
                 for pts in load_rwp(gid, try_b):
-                    cands.append((pts, -50.0))
-                    cands.append((list(reversed(pts)), -20.0))
+                    cands.append((pts, -50.0 if try_b == b else -10.0))
 
     elif op == "GMB":
         rid = str(route.get("routeId", ""))
@@ -291,7 +350,6 @@ def gather_official_candidates(op: str, route: dict[str, Any]) -> list[tuple[lis
             for pts in load_rwp(rid, try_b):
                 bonus = -80.0 if try_b == bound else -10.0
                 cands.append((pts, bonus))
-                cands.append((list(reversed(pts)), bonus + 30.0))
         if rno not in gmb_file_cache:
             fp = SHAPES_PUBLIC / "gmb" / f"{rno}.json"
             gmb_file_cache[rno] = json.loads(fp.read_text("utf-8")).get("v", []) if fp.exists() else []
@@ -301,12 +359,11 @@ def gather_official_candidates(op: str, route: dict[str, Any]) -> list[tuple[lis
                 continue
             bonus = -60.0 if str(v.get("b", "")).upper() == bound else 0.0
             cands.append((pts, bonus))
-            cands.append((list(reversed(pts)), bonus + 30.0))
 
     return cands
 
 
-def pick_best_official_shape(stops_pts: list[list[float]], cands: list[tuple[list[list[float]], float]]) -> list[list[float]] | None:
+def pick_best_official_shape(stops_pts: list[list[float]], cands: list[tuple[list[list[float]], float]], rid: str = "") -> list[list[float]] | None:
     if not cands or len(stops_pts) < 2:
         return None
     sample_idx = sorted(set([0, len(stops_pts) // 4, len(stops_pts) // 2, (3 * len(stops_pts)) // 4, len(stops_pts) - 1]))
@@ -316,9 +373,9 @@ def pick_best_official_shape(stops_pts: list[list[float]], cands: list[tuple[lis
     for pts, meta_bonus in cands:
         d_start = hav_m(stops_pts[0], pts[0])
         d_end = hav_m(stops_pts[-1], pts[-1])
-        if d_start > 2200 and d_end > 2200:
+        if d_start > 900.0 or d_end > 900.0:
             continue
-        step = max(1, len(pts) // 120)
+        step = max(1, len(pts) // 180)
         pts_sample = pts[::step]
         total_d = 0.0
         for si in sample_idx:
@@ -333,12 +390,18 @@ def pick_best_official_shape(stops_pts: list[list[float]], cands: list[tuple[lis
 
     if best_pts is None:
         return None
-    # Fast full-stop validation (vertex step=1 on segments)
-    step_f = max(1, len(best_pts) // 250)
+    step_f = max(1, len(best_pts) // 500)
     sub = best_pts[::step_f]
-    full_dists = [min(hav_m(sp, vp) for vp in sub) for sp in stops_pts]
+    if sub[-1] != best_pts[-1]:
+        sub.append(best_pts[-1])
+    full_dists = sorted(min(hav_m(sp, vp) for vp in sub) for sp in stops_pts)
     mean_full = sum(full_dists) / len(full_dists)
-    if mean_full > 280.0 or hav_m(stops_pts[0], best_pts[0]) > 1800.0 or hav_m(stops_pts[-1], best_pts[-1]) > 1800.0:
+    p95_full = full_dists[int(0.95 * (len(full_dists) - 1))]
+    max_full = full_dists[-1]
+    d_start = hav_m(stops_pts[0], best_pts[0])
+    d_end = hav_m(stops_pts[-1], best_pts[-1])
+    max_limit = 1600.0 if rid.startswith("NLB|N35|") else 450.0
+    if d_start > 600.0 or d_end > 600.0 or mean_full > 90.0 or p95_full > 220.0 or max_full > max_limit:
         return None
     return best_pts
 
@@ -418,7 +481,20 @@ def is_classified_exception(route_id: str, stop_a_idx: int, stop_b_idx: int) -> 
 # ---------------------------------------------------------------------------
 print("[2/4] Threading stops and identifying fallback spans...")
 routes_queue: list[tuple[str, dict[str, Any], dict[str, dict[str, Any]]]] = []
-for op, ds in [("KMB", kmb), ("CTB", ctb), ("NLB", nlb), ("GMB", gmb), ("LRT", lrt), ("TRAM", tram), ("FERRY", ferry)]:
+for op, ds in [
+    ("KMB", kmb),
+    ("LWB", lwb),
+    ("CTB", ctb),
+    ("NLB", nlb),
+    ("MTRB", mtrbus),
+    ("DB", db),
+    ("PI", pi),
+    ("XB", xb),
+    ("GMB", gmb),
+    ("LRT", lrt),
+    ("TRAM", tram),
+    ("FERRY", ferry),
+]:
     for r in ds["routes"]:
         if len(r.get("stops", [])) >= 2:
             routes_queue.append((op, r, ds["stops"]))
@@ -476,9 +552,9 @@ for idx, (op, r, stops_map) in enumerate(routes_queue):
         }
         continue
 
-    if op in ("KMB", "CTB", "NLB", "GMB"):
+    if op in ("KMB", "LWB", "CTB", "NLB", "MTRB", "GMB"):
         cands = gather_official_candidates(op, r)
-        picked = pick_best_official_shape(stops_pts, cands)
+        picked = pick_best_official_shape(stops_pts, cands, rid)
         if picked:
             threaded, stop_v = thread_stops_monotonic(stops_pts, picked)
             # Check for any big straight chord (>250m) with zero intermediate official vertices
@@ -562,13 +638,14 @@ def resolve_osrm_item(item: tuple[int, str, dict[str, Any], list[list[float]]]) 
             "stopV": sv,
         }
 
-    routed_full = osrm_route_multi(stops_pts) or stops_pts
-    threaded, sv = thread_stops_monotonic(stops_pts, routed_full)
+    routed_full = osrm_route_multi(stops_pts)
+    prov_label = "road-routed fallback (no official shape)" if routed_full else "approximate"
+    threaded, sv = thread_stops_monotonic(stops_pts, routed_full or stops_pts)
     return idx, {
         "id": rid,
         "op": op,
         "p": threaded,
-        "prov": "road-routed fallback (no official shape)",
+        "prov": prov_label,
         "stopV": sv,
     }
 
@@ -601,7 +678,7 @@ def bundle_name_for(op: str, rid: str) -> str:
         h = sum(ord(c) for c in rid) % 4
         return f"kmb-{h}.json"
     if op == "CTB":
-        h = sum(ord(c) for c in rid) % 2
+        h = sum(ord(c) for c in rid) % 4
         return f"ctb-{h}.json"
     if op == "GMB":
         h = sum(ord(c) for c in rid) % 3
@@ -610,8 +687,13 @@ def bundle_name_for(op: str, rid: str) -> str:
 
 stops_lookup_all = {
     "KMB": kmb["stops"],
+    "LWB": lwb["stops"],
     "CTB": ctb["stops"],
     "NLB": nlb["stops"],
+    "MTRB": mtrbus["stops"],
+    "DB": db["stops"],
+    "PI": pi["stops"],
+    "XB": xb["stops"],
     "GMB": gmb["stops"],
     "MTR": mtr["stations"],
     "LRT": lrt["stops"],
@@ -701,8 +783,11 @@ for idx, (op, r, stops_map) in enumerate(routes_queue):
             if sd > 1200.0 and ("Cargo" in stops_map[r["stops"][s_i]]["name_en"] or "Gate House" in stops_map[r["stops"][s_i + 1]]["name_en"] or "HZMB" in stops_map[r["stops"][s_i]]["name_en"] or "HZMB" in stops_map[r["stops"][s_i + 1]]["name_en"]):
                 classified_list.append({"id": rid, "span": [s_i + 1, s_i + 2], "meters": round(sd, 1), "reason": "NLB N35 airport cargo/restricted port"})
 
-    # Store compact rounded polyline (keep stops exact inside, round intermediates to 5 dp)
-    compact_pts = [[round(p[0], 6), round(p[1], 6)] for p in pts]
+    # Store compact polyline preserving exact 6dp stop vertices
+    if op not in ("MTR", "FERRY") and len(stop_v) >= 2 and len(pts) > len(stop_v):
+        compact_pts = simplify_preserving_stops(pts, stop_v, tol_m=3.5)
+    else:
+        compact_pts = [[round(p[0], 6), round(p[1], 6)] for p in pts]
     bname = bundle_name_for(op, rid)
     entry: dict[str, Any] = {"p": compact_pts, "prov": prov}
     if res.get("branches"):
@@ -710,7 +795,7 @@ for idx, (op, r, stops_map) in enumerate(routes_queue):
     bundles.setdefault(bname, {})[rid] = entry
     manifest[rid] = {"f": bname, "prov": prov}
 
-    if rid in ("KMB|918|I|1", "KMB|918|O|1", "KMB|1|O|1", "KMB|2|O|1", "KMB|A41|O|1", "KMB|307|O|1", "CTB|A21|O|1", "GMB|NT|65K|2009081|1", "NLB|N35|92", "LRT|751|O"):
+    if rid in ("KMB|918|I|1", "KMB|918|O|1", "KMB|1|O|1", "KMB|2|O|1", "KMB|64K|I|1", "KMB|64K|O|1", "KMB|307|O|1", "LWB|A41|O|1", "CTB|A21|O|1", "GMB|NT|65K|2009081|1", "NLB|N35|92", "LRT|751|O"):
         audit_records.append({
             "id": rid,
             "provenance": prov,
@@ -720,6 +805,10 @@ for idx, (op, r, stops_map) in enumerate(routes_queue):
             "teleports": teleports,
             "unexplainedChord250": chord250_spans,
         })
+
+for stale in SHAPES_OUT.glob("*.json"):
+    if stale.name not in bundles:
+        stale.unlink()
 
 for bname, content in bundles.items():
     (SHAPES_OUT / bname).write_text(json.dumps(content, separators=(",", ":")), "utf-8")

@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type {
+  EtaDisplayMode,
   EtaEntry,
   EtaKind,
+  Lang,
   OperatorCode,
   PhysicalStop,
   TransitRoute,
@@ -797,6 +799,45 @@ export async function fetchPhysicalStopBoard(
     return a.route.localeCompare(b.route);
   });
   return rows;
+}
+
+function formatLocalHm(d: Date): string {
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+export function formatEtaClock(item: EtaEntry): string | null {
+  if (item.etaIso) {
+    const dt = new Date(item.etaIso);
+    if (!Number.isNaN(dt.getTime())) {
+      return formatLocalHm(dt);
+    }
+  }
+  if (item.timeText) {
+    const m = item.timeText.match(/\b(\d{1,2}):(\d{2})\b/);
+    if (m) {
+      return `${m[1].padStart(2, '0')}:${m[2]}`;
+    }
+  }
+  if (item.minutes != null) {
+    const dt = new Date(Date.now() + Math.max(0, item.minutes) * 60_000);
+    return formatLocalHm(dt);
+  }
+  return null;
+}
+
+export function formatEtaCompact(item: EtaEntry, lang: Lang, mode: EtaDisplayMode = 'countdown'): string {
+  if (item.departed) return lang === 'tc' ? '已開出' : 'Departed';
+  if (mode === 'clock') {
+    const clk = formatEtaClock(item);
+    if (clk) return clk;
+  }
+  if (item.minutes != null) {
+    if (item.minutes <= 0) return lang === 'tc' ? '即將' : 'Now';
+    return `${item.minutes}m`;
+  }
+  return item.timeText || '-';
 }
 
 /** No-flicker live ETA hook retaining previous data across 30s refreshes. */

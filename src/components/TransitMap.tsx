@@ -5,7 +5,7 @@ import type { CityId, EffectiveTheme, Lang, PhysicalStop, StopPoint } from '../t
 import { CITY_BY_ID } from '../lib/cities';
 import { computeMarkerLayout, type LayoutStopInput, type MarkerLayoutResult } from '../lib/markerLayout';
 import { COPY, pickText } from '../lib/i18n';
-import { getMapThemeTokens } from '../styles/tokens';
+import { getMapThemeTokens, getRouteLineStyle } from '../styles/tokens';
 import { GpsIcon, MinusIcon, PlusIcon } from './Icons';
 
 export interface MapStopMarker extends StopPoint {
@@ -315,6 +315,7 @@ export const TransitMap: React.FC<TransitMapProps> = ({
   }, [viewportTick, planMarkers]);
 
   const activeRouteStroke = routeColor || mt.routeStroke;
+  const routeStyle = useMemo(() => getRouteLineStyle(activeRouteStroke, theme), [activeRouteStroke, theme]);
   const showDarkTiles = theme === 'dark' && !tileFallback;
 
   const handleZoom = (delta: number) => {
@@ -327,6 +328,7 @@ export const TransitMap: React.FC<TransitMapProps> = ({
     <div
       className={`transit-map-root ${className}`}
       data-map-surface={surface}
+      data-route-color={surface === 'route-detail' ? routeStyle.stroke : undefined}
       style={{
         position: 'relative',
         width: '100%',
@@ -459,18 +461,18 @@ export const TransitMap: React.FC<TransitMapProps> = ({
           onPickMapPoint={onPickMapPoint}
         />
 
-        {/* Route Polylines with high-contrast Graphite casing */}
+        {/* Route Polylines with high-contrast casing */}
         {extraPolylines.map((ep, i) => (
           <React.Fragment key={`ep-${i}`}>
-            <Polyline positions={ep} pathOptions={{ color: mt.routeCasing, weight: 7.5, opacity: 0.92 }} />
-            <Polyline positions={ep} pathOptions={{ color: activeRouteStroke, weight: 4.2, opacity: 0.96 }} />
+            <Polyline positions={ep} pathOptions={{ color: routeStyle.casing, weight: 7.5, opacity: 0.92 }} />
+            <Polyline positions={ep} pathOptions={{ color: routeStyle.stroke, weight: 4.2, opacity: 0.96 }} />
           </React.Fragment>
         ))}
 
         {polyline.length >= 2 && (
           <>
-            <Polyline positions={polyline} pathOptions={{ color: mt.routeCasing, weight: 7.5, opacity: 0.92 }} />
-            <Polyline positions={polyline} pathOptions={{ color: activeRouteStroke, weight: 4.2, opacity: 0.96 }} />
+            <Polyline positions={polyline} pathOptions={{ color: routeStyle.casing, weight: 7.5, opacity: 0.92 }} />
+            <Polyline positions={polyline} pathOptions={{ color: routeStyle.stroke, weight: 4.2, opacity: 0.96 }} />
           </>
         )}
 
@@ -517,11 +519,11 @@ export const TransitMap: React.FC<TransitMapProps> = ({
               transform={`translate(${ar.x}, ${ar.y}) rotate(${ar.angleDeg})`}
               aria-hidden="true"
             >
-              <circle r="7.5" fill="var(--bg-surface)" stroke={activeRouteStroke} strokeWidth="1.4" />
+              <circle r="7.5" fill="var(--bg-surface)" stroke={routeStyle.stroke} strokeWidth="1.4" />
               <path
                 d="M-2.5 -3 L3 0 L-2.5 3"
                 fill="none"
-                stroke={activeRouteStroke}
+                stroke={routeStyle.stroke}
                 strokeWidth="1.9"
                 strokeLinecap="round"
                 strokeLinejoin="round"
@@ -549,9 +551,19 @@ export const TransitMap: React.FC<TransitMapProps> = ({
                 height: m.isSelected ? 18 : 11,
                 padding: 0,
                 borderRadius: '50%',
-                background: m.isSelected ? 'var(--gq-teal)' : 'var(--map-dot-fill)',
-                border: m.isSelected ? '2.5px solid var(--map-dot-stroke)' : '1.8px solid var(--map-dot-stroke)',
-                boxShadow: m.isSelected ? '0 0 0 6px var(--map-selected-halo)' : 'none',
+                background: surface === 'route-detail' ? routeStyle.stroke : m.isSelected ? 'var(--gq-teal)' : 'var(--map-dot-fill)',
+                border:
+                  surface === 'route-detail'
+                    ? m.isSelected
+                      ? `2.5px solid ${routeStyle.dotStroke}`
+                      : `1.8px solid ${routeStyle.dotStroke}`
+                    : m.isSelected
+                    ? '2.5px solid var(--map-dot-stroke)'
+                    : '1.8px solid var(--map-dot-stroke)',
+                boxShadow:
+                  m.isSelected
+                    ? `0 0 0 6px ${surface === 'route-detail' ? routeStyle.halo : 'var(--map-selected-halo)'}`
+                    : 'none',
                 pointerEvents: 'auto',
                 zIndex: m.isSelected ? 15 : 5,
               }}
@@ -662,27 +674,46 @@ export const TransitMap: React.FC<TransitMapProps> = ({
         </button>
       </div>
 
-      {/* Provenance badge when using road-routed fallback */}
-      {provenance === 'road-routed fallback (no official shape)' && (
-        <div
-          data-provenance="road-routed"
-          style={{
-            position: 'absolute',
-            top: 12,
-            right: 12,
-            zIndex: 640,
-            background: 'var(--gq-module)',
-            color: 'var(--gq-secondary)',
-            border: '1px solid var(--gq-hairline)',
-            borderRadius: 'var(--gq-radius)',
-            padding: '4px 9px',
-            fontSize: 11.5,
-            fontWeight: 400,
-          }}
-        >
-          {c.roadRoutedNotice}
-        </div>
-      )}
+      {/* Mandatory route geometry provenance statement */}
+      {surface === 'route-detail' && routeStops.length >= 2 && (() => {
+        const provKey =
+          provenance === 'official'
+            ? 'official'
+            : provenance === 'road-routed fallback (no official shape)'
+            ? 'road-routed'
+            : 'approximate';
+        const provText =
+          provKey === 'official'
+            ? c.officialRouteNotice
+            : provKey === 'road-routed'
+            ? c.roadRoutedNotice
+            : c.approximateRouteNotice;
+        const isWarn = provKey !== 'official';
+        return (
+          <div
+            data-provenance={provKey}
+            style={{
+              position: 'absolute',
+              top: 12,
+              right: 12,
+              zIndex: 640,
+              background: 'var(--gq-module)',
+              color: isWarn ? 'var(--gq-ink)' : 'var(--gq-secondary)',
+              border: `1px solid ${isWarn ? 'var(--gq-outline)' : 'var(--gq-hairline)'}`,
+              borderRadius: 'var(--gq-radius)',
+              padding: '4px 9px',
+              fontSize: 11.5,
+              fontWeight: 400,
+              maxWidth: 'calc(100% - 76px)',
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+            }}
+          >
+            {provText}
+          </div>
+        );
+      })()}
 
       {/* Search this area pill (Stops mode) */}
       {showSearchArea && onSearchThisArea && (

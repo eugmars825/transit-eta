@@ -165,10 +165,13 @@ export interface ReminderItem {
   createdAt?: string;
 }
 
+export type EtaDisplayMode = 'countdown' | 'clock';
+
 export interface AppSettings {
   autoCityGps: boolean;
   busMode: BusFilter;
   city: CityId;
+  etaDisplayMode?: EtaDisplayMode;
   lang: Lang;
   planRecents: PlanRecent[];
   recentRoutes: string[];
@@ -198,7 +201,7 @@ export interface AppState {
 
 export interface ShapeBundleEntry {
   p: [number, number][];
-  prov: 'official' | 'road-routed fallback (no official shape)' | 'classified_exception';
+  prov: 'official' | 'road-routed fallback (no official shape)' | 'classified_exception' | 'approximate';
   branches?: [number, number][][];
 }
 

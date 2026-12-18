@@ -1,7 +1,7 @@
 import React, { useCallback, useRef } from 'react';
-import type { CityId, FavouriteItem, Lang, PhysicalStop, TransitRoute } from '../types/transit';
+import type { CityId, EtaDisplayMode, FavouriteItem, Lang, PhysicalStop, TransitRoute } from '../types/transit';
 import type { ReferenceStore } from '../lib/dataStore';
-import { fetchPhysicalStopBoard, useNoFlickerEta } from '../lib/liveEta';
+import { fetchPhysicalStopBoard, formatEtaCompact, useNoFlickerEta } from '../lib/liveEta';
 import { COPY, OPERATOR_LABELS, pickText } from '../lib/i18n';
 import { CloseIcon, PinIcon, StarIcon } from './Icons';
 
@@ -12,6 +12,8 @@ interface StopSheetProps {
   cityId: CityId;
   stop: PhysicalStop;
   lang: Lang;
+  etaDisplayMode?: EtaDisplayMode;
+  onToggleEtaDisplayMode?: () => void;
   isWide: boolean;
   containerHeight: number;
   snap: SheetSnap;
@@ -37,6 +39,8 @@ export const StopSheet: React.FC<StopSheetProps> = ({
   cityId,
   stop,
   lang,
+  etaDisplayMode = 'countdown',
+  onToggleEtaDisplayMode,
   isWide,
   containerHeight,
   snap,
@@ -199,6 +203,25 @@ export const StopSheet: React.FC<StopSheetProps> = ({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+            {onToggleEtaDisplayMode && (
+              <button
+                type="button"
+                data-eta-mode-toggle="true"
+                aria-pressed={etaDisplayMode === 'clock'}
+                aria-label={c.etaModeSwitchAria}
+                onClick={onToggleEtaDisplayMode}
+                className="gq-chip gq-chip--outlined gq-mono"
+                style={{ height: 30, padding: '0 8px', fontSize: 11.5, gap: 4, flexShrink: 0 }}
+              >
+                <span style={{ color: etaDisplayMode === 'countdown' ? 'var(--gq-ink)' : 'var(--gq-tertiary)', fontWeight: etaDisplayMode === 'countdown' ? 500 : 400 }}>
+                  {c.etaModeCountdown}
+                </span>
+                <span style={{ color: 'var(--gq-outline)' }}>/</span>
+                <span style={{ color: etaDisplayMode === 'clock' ? 'var(--gq-ink)' : 'var(--gq-tertiary)', fontWeight: etaDisplayMode === 'clock' ? 500 : 400 }}>
+                  {c.etaModeClock}
+                </span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() =>
@@ -355,7 +378,7 @@ export const StopSheet: React.FC<StopSheetProps> = ({
                       {row.etas.length > 1
                         ? row.etas
                             .slice(1, 3)
-                            .map((e) => (e.minutes != null ? `${e.minutes}m` : e.timeText || '-'))
+                            .map((e) => formatEtaCompact(e, lang, etaDisplayMode))
                             .join(' · ')
                         : isRefreshing
                         ? c.loadingLive
@@ -367,13 +390,7 @@ export const StopSheet: React.FC<StopSheetProps> = ({
                     {firstEta && <span className={isLive ? 'gq-dot-live' : 'gq-dot-sched'} aria-hidden="true" />}
                     <span style={{ fontSize: 15, fontWeight: 500, color: 'var(--gq-ink)' }}>
                       {firstEta
-                        ? firstEta.minutes != null
-                          ? firstEta.minutes === 0
-                            ? lang === 'tc'
-                              ? '即將'
-                              : 'Now'
-                            : `${firstEta.minutes}m`
-                          : firstEta.timeText || '-'
+                        ? formatEtaCompact(firstEta, lang, etaDisplayMode)
                         : !hasSettled && !boardRows
                         ? '...'
                         : '—'}

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { CityId, EffectiveTheme, FavouriteItem, Lang, PhysicalStop, TransitRoute } from '../types/transit';
+import type { CityId, EffectiveTheme, EtaDisplayMode, FavouriteItem, Lang, PhysicalStop, TransitRoute } from '../types/transit';
 import { CITY_BY_ID } from '../lib/cities';
 import { fetchCityNearbyStops } from '../lib/cityStore';
 import {
@@ -18,6 +18,8 @@ interface StopsViewProps {
   store: ReferenceStore;
   cityId: CityId;
   lang: Lang;
+  etaDisplayMode?: EtaDisplayMode;
+  onToggleEtaDisplayMode?: () => void;
   theme: EffectiveTheme;
   favourites: FavouriteItem[];
   onToggleFavourite: (item: FavouriteItem) => void;
@@ -40,6 +42,8 @@ export const StopsView: React.FC<StopsViewProps> = ({
   store,
   cityId,
   lang,
+  etaDisplayMode = 'countdown',
+  onToggleEtaDisplayMode,
   theme,
   favourites,
   onToggleFavourite,
@@ -523,6 +527,8 @@ export const StopsView: React.FC<StopsViewProps> = ({
             cityId={cityId}
             stop={selectedStopWithDist}
             lang={lang}
+            etaDisplayMode={etaDisplayMode}
+            onToggleEtaDisplayMode={onToggleEtaDisplayMode}
             isWide={isWide}
             containerHeight={containerHeight}
             snap={sheetSnap}

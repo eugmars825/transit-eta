@@ -3,6 +3,7 @@ import type {
   BusFilter,
   CityId,
   EffectiveTheme,
+  EtaDisplayMode,
   FavouriteItem,
   Lang,
   MinibusFilter,
@@ -50,6 +51,8 @@ interface TransitSearchProps {
   onRetryCityLoad: () => void;
   lang: Lang;
   onToggleLang: () => void;
+  etaDisplayMode?: EtaDisplayMode;
+  onToggleEtaDisplayMode?: () => void;
   themePref: ThemePref;
   effectiveTheme: EffectiveTheme;
   onCycleTheme: () => void;
@@ -214,6 +217,8 @@ export const TransitSearch: React.FC<TransitSearchProps> = (props) => {
     onRetryCityLoad,
     lang,
     onToggleLang,
+    etaDisplayMode = 'countdown',
+    onToggleEtaDisplayMode,
     themePref,
     effectiveTheme,
     onCycleTheme,
@@ -492,6 +497,8 @@ export const TransitSearch: React.FC<TransitSearchProps> = (props) => {
           store={store}
           cityId={cityId}
           lang={lang}
+          etaDisplayMode={etaDisplayMode}
+          onToggleEtaDisplayMode={onToggleEtaDisplayMode}
           theme={effectiveTheme}
           favourites={favourites}
           onToggleFavourite={onToggleFavourite}

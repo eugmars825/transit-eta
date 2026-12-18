@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   CityId,
   EffectiveTheme,
+  EtaDisplayMode,
   EtaEntry,
   FavouriteItem,
   Lang,
@@ -13,8 +14,9 @@ import type {
 } from '../types/transit';
 import { hydrateCityRouteStops } from '../lib/cityStore';
 import { formatFareLine, getShapeForRoute, havMeters, type ReferenceStore } from '../lib/dataStore';
-import { fetchRouteStopEta, getScheduledBusDepartures, getScheduledFerryDepartures, useNoFlickerEta } from '../lib/liveEta';
+import { fetchRouteStopEta, formatEtaClock, getScheduledBusDepartures, getScheduledFerryDepartures, useNoFlickerEta } from '../lib/liveEta';
 import { COPY, OPERATOR_LABELS, pickText, sanitizeEnDisplay } from '../lib/i18n';
+import { resolveRouteLineColor } from '../styles/tokens';
 import {
   AsteriskIcon,
   BackIcon,
@@ -38,6 +40,8 @@ interface RouteDetailProps {
   initialSeq?: number;
   lang: Lang;
   onToggleLang: () => void;
+  etaDisplayMode?: EtaDisplayMode;
+  onToggleEtaDisplayMode?: () => void;
   themePref: ThemePref;
   effectiveTheme: EffectiveTheme;
   onCycleTheme: () => void;
@@ -50,8 +54,12 @@ interface RouteDetailProps {
   onBack: () => void;
 }
 
-function etaBadgeText(item: EtaEntry, lang: Lang): string {
+function etaBadgeText(item: EtaEntry, lang: Lang, mode: EtaDisplayMode = 'countdown'): string {
   if (item.departed) return lang === 'tc' ? '已開出' : 'Departed';
+  if (mode === 'clock') {
+    const clk = formatEtaClock(item);
+    if (clk) return clk;
+  }
   if (item.minutes != null) {
     if (item.minutes <= 0) return lang === 'tc' ? '即將到達' : 'Arriving';
     return lang === 'tc' ? `${item.minutes} 分鐘` : `${item.minutes} min`;
@@ -84,6 +92,8 @@ export const RouteDetail: React.FC<RouteDetailProps> = ({
   initialSeq = 1,
   lang,
   onToggleLang,
+  etaDisplayMode = 'countdown',
+  onToggleEtaDisplayMode,
   themePref,
   effectiveTheme,
   onCycleTheme,
@@ -585,7 +595,7 @@ export const RouteDetail: React.FC<RouteDetailProps> = ({
               lang={lang}
               polyline={polylinePts}
               extraPolylines={extraPolys}
-              routeColor={route.color}
+              routeColor={resolveRouteLineColor(route)}
               provenance={shapeEntry?.prov}
               routeStops={stopsList}
               selectedSeq={selectedSeq}
@@ -761,11 +771,30 @@ export const RouteDetail: React.FC<RouteDetailProps> = ({
                             <AsteriskIcon size={13} />
                             <span style={{ fontSize: 13.5, fontWeight: 500 }}>{c.liveArrivalsTitle}</span>
                           </div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                             {lastUpdatedAt && (
                               <span className="gq-mono" style={{ fontSize: 11.5, color: 'var(--gq-secondary)' }}>
                                 {c.updatedAtLabel} {formatClockTime(lastUpdatedAt)}
                               </span>
+                            )}
+                            {onToggleEtaDisplayMode && (
+                              <button
+                                type="button"
+                                data-eta-mode-toggle="true"
+                                aria-pressed={etaDisplayMode === 'clock'}
+                                aria-label={c.etaModeSwitchAria}
+                                onClick={onToggleEtaDisplayMode}
+                                className="gq-chip gq-chip--outlined gq-mono"
+                                style={{ height: 24, padding: '0 8px', fontSize: 11.5, gap: 4, flexShrink: 0 }}
+                              >
+                                <span style={{ color: etaDisplayMode === 'countdown' ? 'var(--gq-ink)' : 'var(--gq-tertiary)', fontWeight: etaDisplayMode === 'countdown' ? 500 : 400 }}>
+                                  {c.etaModeCountdown}
+                                </span>
+                                <span style={{ color: 'var(--gq-outline)' }}>/</span>
+                                <span style={{ color: etaDisplayMode === 'clock' ? 'var(--gq-ink)' : 'var(--gq-tertiary)', fontWeight: etaDisplayMode === 'clock' ? 500 : 400 }}>
+                                  {c.etaModeClock}
+                                </span>
+                              </button>
                             )}
                             <button
                               type="button"
@@ -794,7 +823,7 @@ export const RouteDetail: React.FC<RouteDetailProps> = ({
                           <div style={{ fontSize: 13, color: 'var(--gq-secondary)' }}>{c.loadingLive}</div>
                         ) : etaResult && etaResult.items.length > 0 ? (
                           <>
-                            {/* Hero Next-Arrival Numeral */}
+                            {/* Hero Next-Arrival Numeral or Clock Time */}
                             {firstEta && firstEta.minutes != null && (
                               <div
                                 style={{
@@ -806,22 +835,50 @@ export const RouteDetail: React.FC<RouteDetailProps> = ({
                                   borderBottom: '1px solid var(--gq-hairline)',
                                 }}
                               >
-                                <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
-                                  <span
-                                    className="gq-mono"
-                                    style={{
-                                      fontSize: 44,
-                                      fontWeight: 200,
-                                      lineHeight: 1.0,
-                                      letterSpacing: '-1.5px',
-                                      color: 'var(--gq-ink)',
-                                    }}
-                                  >
-                                    {firstEta.minutes}
-                                  </span>
-                                  <span style={{ fontSize: 14, color: 'var(--gq-secondary)' }}>
-                                    {c.minUnit}
-                                  </span>
+                                <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
+                                  {etaDisplayMode === 'clock' ? (
+                                    <>
+                                      <span
+                                        data-hero-eta="true"
+                                        className="gq-mono"
+                                        style={{
+                                          fontSize: 38,
+                                          fontWeight: 200,
+                                          lineHeight: 1.0,
+                                          letterSpacing: '-1.2px',
+                                          color: 'var(--gq-ink)',
+                                        }}
+                                      >
+                                        {formatEtaClock(firstEta) || String(firstEta.minutes)}
+                                      </span>
+                                      <span className="gq-mono" style={{ fontSize: 13.5, color: 'var(--gq-secondary)' }}>
+                                        {firstEta.minutes <= 0
+                                          ? lang === 'tc'
+                                            ? '即將到達'
+                                            : 'Arriving'
+                                          : `${firstEta.minutes} ${c.minUnit}`}
+                                      </span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <span
+                                        data-hero-eta="true"
+                                        className="gq-mono"
+                                        style={{
+                                          fontSize: 44,
+                                          fontWeight: 200,
+                                          lineHeight: 1.0,
+                                          letterSpacing: '-1.5px',
+                                          color: 'var(--gq-ink)',
+                                        }}
+                                      >
+                                        {firstEta.minutes}
+                                      </span>
+                                      <span style={{ fontSize: 14, color: 'var(--gq-secondary)' }}>
+                                        {c.minUnit}
+                                      </span>
+                                    </>
+                                  )}
                                 </div>
                                 <StatusDotChip
                                   live={firstEta.kind === 'live_gps' || firstEta.kind === 'live_vessel'}
@@ -883,6 +940,7 @@ export const RouteDetail: React.FC<RouteDetailProps> = ({
                                     </span>
                                   </div>
                                   <span
+                                    data-eta-row-value="true"
                                     className="gq-mono"
                                     style={{
                                       fontSize: 14,
@@ -891,7 +949,7 @@ export const RouteDetail: React.FC<RouteDetailProps> = ({
                                       flexShrink: 0,
                                     }}
                                   >
-                                    {etaBadgeText(eta, lang)}
+                                    {etaBadgeText(eta, lang, etaDisplayMode)}
                                   </span>
                                 </div>
                               );

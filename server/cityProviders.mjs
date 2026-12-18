@@ -802,7 +802,7 @@ async function getTaipeiStatic() {
     const [routesBlob, stopsBlob, ntpcRoutes] = await Promise.all([
       fetchGunzipJson('https://tcgbusfs.blob.core.windows.net/blobbus/GetRoute.gz'),
       fetchGunzipJson('https://tcgbusfs.blob.core.windows.net/blobbus/GetStop.gz'),
-      fetchJsonRaw('https://data.ntpc.gov.tw/api/datasets/0ee4e6bf-cee6-4ec8-8fe1-71f544015127/json?page=0&size=2000').catch(() => []),
+      fetchJsonRaw('https://data.ntpc.gov.tw/api/datasets/0ee4e6bf-cee6-4ec8-8fe1-71f544015127/json?page=0&size=2000', { timeoutMs: 22000 }).catch(() => []),
     ]);
 
     const stopsByRouteDir = new Map();

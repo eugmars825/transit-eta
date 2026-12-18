@@ -5,6 +5,7 @@ import type {
   BusFilter,
   CityId,
   EffectiveTheme,
+  EtaDisplayMode,
   FavouriteItem,
   Lang,
   MinibusFilter,
@@ -150,6 +151,7 @@ export const App: React.FC = () => {
   }, []);
 
   const lang: Lang = appState.settings.lang === 'tc' ? 'tc' : 'en';
+  const etaDisplayMode: EtaDisplayMode = appState.settings.etaDisplayMode === 'clock' ? 'clock' : 'countdown';
   const themePref: ThemePref = appState.settings.theme || 'dark';
   const effectiveTheme: EffectiveTheme =
     themePref === 'system' ? (systemDark ? 'dark' : 'light') : themePref;
@@ -269,6 +271,10 @@ export const App: React.FC = () => {
 
   const handleToggleLang = () => {
     updateSetting('lang', lang === 'en' ? 'tc' : 'en');
+  };
+
+  const handleToggleEtaDisplayMode = () => {
+    updateSetting('etaDisplayMode', etaDisplayMode === 'clock' ? 'countdown' : 'clock');
   };
 
   const handleCycleTheme = () => {
@@ -494,6 +500,8 @@ export const App: React.FC = () => {
       <TransitWidget
         store={store}
         lang={lang}
+        etaDisplayMode={etaDisplayMode}
+        onToggleEtaDisplayMode={handleToggleEtaDisplayMode}
         favourites={appState.favourites}
         onClose={() => setShowWidget(false)}
       />
@@ -516,6 +524,8 @@ export const App: React.FC = () => {
           initialSeq={pushedRoute.seq}
           lang={lang}
           onToggleLang={handleToggleLang}
+          etaDisplayMode={etaDisplayMode}
+          onToggleEtaDisplayMode={handleToggleEtaDisplayMode}
           themePref={themePref}
           effectiveTheme={effectiveTheme}
           onCycleTheme={handleCycleTheme}
@@ -558,6 +568,8 @@ export const App: React.FC = () => {
           onRetryCityLoad={() => setCityReloadSeq((n) => n + 1)}
           lang={lang}
           onToggleLang={handleToggleLang}
+          etaDisplayMode={etaDisplayMode}
+          onToggleEtaDisplayMode={handleToggleEtaDisplayMode}
           themePref={themePref}
           effectiveTheme={effectiveTheme}
           onCycleTheme={handleCycleTheme}

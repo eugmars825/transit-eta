@@ -28,6 +28,7 @@ export function defaultSettings(): AppSettings {
     autoCityGps: false,
     busMode: 'all',
     city: 'hk',
+    etaDisplayMode: 'countdown',
     lang: 'en',
     planRecents: [],
     recentRoutes: [],
