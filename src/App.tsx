@@ -297,7 +297,7 @@ export const App: React.FC = () => {
         zoom: cfg.zoom,
         listScroll: 0,
       });
-      if (!cfg.modes.includes(modeTab)) {
+      if (modeTab !== 'all') {
         updateSetting('searchMode', 'all');
       }
       updateSetting('city', nextCity);

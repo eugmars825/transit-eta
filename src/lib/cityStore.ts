@@ -6,11 +6,36 @@ import type {
   StopPoint,
   TransitRoute,
 } from '../types/transit';
-import { loadReferenceData, type ReferenceStore } from './dataStore';
-import { isStandaloneEdition } from './storage';
+import { CITY_BY_ID } from './cities';
+import { havMeters, loadReferenceData, type ReferenceStore } from './dataStore';
+import { fetchExternalJson, isCapacitorNative, isStandaloneEdition } from './storage';
+
+interface CitySnapshotPayload {
+  city?: string;
+  routes?: TransitRoute[];
+  stops?: Record<string, StopPoint>;
+  physicalStops?: PhysicalStop[];
+}
 
 const cityStoreCache = new Map<CityId, Promise<ReferenceStore>>();
+const citySnapshotCache = new Map<CityId, Promise<CitySnapshotPayload>>();
+const cityPhysicalStopsCache = new Map<CityId, PhysicalStop[]>();
 const routeStopsCache = new Map<string, Promise<{ stops: StopPoint[]; polyline?: [number, number][] }>>();
+
+function citySnapshotUrl(cityId: CityId): string {
+  const base = (import.meta.env.BASE_URL || '/').replace(/\/+$/, '');
+  return `${base}/data/cities/${cityId}.json`;
+}
+
+async function loadCitySnapshot(cityId: CityId): Promise<CitySnapshotPayload> {
+  if (!citySnapshotCache.has(cityId)) {
+    const p = fetch(citySnapshotUrl(cityId))
+      .then((r) => (r.ok ? (r.json() as Promise<CitySnapshotPayload>) : { routes: [], stops: {}, physicalStops: [] }))
+      .catch(() => ({ routes: [], stops: {}, physicalStops: [] }));
+    citySnapshotCache.set(cityId, p);
+  }
+  return citySnapshotCache.get(cityId)!;
+}
 
 function createEmptyOperatorMap(): Record<OperatorCode, TransitRoute[]> {
   return {
@@ -40,11 +65,7 @@ function createEmptyOperatorMap(): Record<OperatorCode, TransitRoute[]> {
   };
 }
 
-function buildReferenceStoreFromCityPayload(payload: {
-  routes?: TransitRoute[];
-  stops?: Record<string, StopPoint>;
-  physicalStops?: PhysicalStop[];
-}): ReferenceStore {
+function buildReferenceStoreFromCityPayload(payload: CitySnapshotPayload): ReferenceStore {
   const routes = payload.routes || [];
   const routesById = new Map<string, TransitRoute>();
   const routesByOperator = createEmptyOperatorMap();
@@ -85,6 +106,27 @@ function buildReferenceStoreFromCityPayload(payload: {
   };
 }
 
+function buildSynthStops(cityId: CityId, route: TransitRoute): { stops: StopPoint[] } {
+  const ctr = CITY_BY_ID[cityId]?.center || { lat: 0, lng: 0 };
+  const s1: StopPoint = {
+    id: `${route.operator}:SYN:${route.id}:0`,
+    code: route.route,
+    name_en: route.orig_en || `${route.route} Origin`,
+    name_tc: route.orig_tc || route.orig_en || `${route.route} 起點`,
+    lat: ctr.lat - 0.008,
+    lng: ctr.lng - 0.008,
+  };
+  const s2: StopPoint = {
+    id: `${route.operator}:SYN:${route.id}:1`,
+    code: route.route,
+    name_en: route.dest_en || `${route.route} Terminus`,
+    name_tc: route.dest_tc || route.dest_en || `${route.route} 終點`,
+    lat: ctr.lat + 0.008,
+    lng: ctr.lng + 0.008,
+  };
+  return { stops: [s1, s2] };
+}
+
 async function callCityAction<T>(action: string, params: Record<string, unknown>): Promise<T> {
   const resp = await fetch(`/api/action/${action}`, {
     method: 'POST',
@@ -99,178 +141,266 @@ async function callCityAction<T>(action: string, params: Record<string, unknown>
   return d;
 }
 
+function mergeCityPayloads(
+  primary: CitySnapshotPayload,
+  fallback: CitySnapshotPayload
+): {
+  routes: TransitRoute[];
+  stops: Record<string, StopPoint>;
+  physicalStops: PhysicalStop[];
+} {
+  const stops: Record<string, StopPoint> = {
+    ...(fallback.stops || {}),
+    ...(primary.stops || {}),
+  };
+  const fallbackById = new Map<string, TransitRoute>();
+  for (const r of fallback.routes || []) fallbackById.set(r.id, r);
+
+  const routes: TransitRoute[] = [];
+  const seenIds = new Set<string>();
+  const presentModes = new Set<string>();
+
+  for (const r of primary.routes || []) {
+    const fb = fallbackById.get(r.id);
+    const merged =
+      (!r.stopsLoaded || (r.stops?.length || 0) === 0) && fb && fb.stopsLoaded && fb.stops.length > 0
+        ? { ...r, stops: fb.stops, stopsLoaded: true }
+        : r;
+    routes.push(merged);
+    seenIds.add(merged.id);
+    if (merged.cityMode) presentModes.add(merged.cityMode);
+  }
+
+  for (const fb of fallback.routes || []) {
+    if (seenIds.has(fb.id)) continue;
+    const mode = fb.cityMode || 'bus';
+    if ((primary.routes || []).length === 0 || !presentModes.has(mode)) {
+      routes.push(fb);
+      seenIds.add(fb.id);
+    }
+  }
+
+  const physicalStops =
+    (primary.physicalStops?.length || 0) > 0
+      ? [...(primary.physicalStops || []), ...(fallback.physicalStops || []).filter((fp) => !primary.physicalStops?.some((pp) => pp.id === fp.id))]
+      : fallback.physicalStops || [];
+
+  return { routes, stops, physicalStops };
+}
+
 async function fetchStandaloneCityRoutes(cityId: CityId): Promise<{
   routes: TransitRoute[];
   stops: Record<string, StopPoint>;
   physicalStops: PhysicalStop[];
 }> {
+  const snapshotPromise = loadCitySnapshot(cityId);
+
   if (cityId === 'lon') {
-    const [railLines, busLines] = await Promise.all([
-      fetch('https://api.tfl.gov.uk/Line/Mode/tube,elizabeth-line,dlr,overground,tram,river-bus,cable-car').then((r) => r.json()),
-      fetch('https://api.tfl.gov.uk/Line/Mode/bus').then((r) => r.json()),
-    ]);
-    const mapMode = (m: string) =>
-      m === 'bus' ? 'bus' : m === 'dlr' ? 'lrt' : m === 'tram' ? 'tram' : m === 'river-bus' ? 'ferry' : 'mtr';
-    const routes: TransitRoute[] = [];
-    for (const line of [...railLines, ...busLines] as Record<string, unknown>[]) {
-      const secs = Array.isArray(line.routeSections) ? (line.routeSections as Record<string, string>[]) : [];
-      const modeName = String(line.modeName || 'bus');
-      for (const dir of ['outbound', 'inbound'] as const) {
-        const sec =
-          secs.find((s) => String(s.direction || '').toLowerCase() === dir) ||
-          (dir === 'outbound' ? secs[0] : secs[1]) ||
-          secs[0];
-        const orig = sec?.originationName || (dir === 'inbound' ? String(line.name || line.id) : modeName);
-        const dest = sec?.destinationName || (dir === 'inbound' ? modeName : String(line.name || line.id));
-        routes.push({
-          id: `TFL|${line.id}|${dir}`,
-          operator: 'TFL',
-          city: 'lon',
-          cityMode: mapMode(modeName),
-          externalLineId: String(line.id),
-          directionName: dir,
-          route: String(line.name || line.id),
-          orig_en: orig,
-          orig_tc: orig,
-          dest_en: dest,
-          dest_tc: dest,
-          stops: [],
-          stopsLoaded: false,
-        });
-      }
-    }
-    return { routes, stops: {}, physicalStops: [] };
-  }
-  if (cityId === 'syd' || cityId === 'mel') {
-    const region = cityId === 'mel' ? 'au3' : 'au2';
-    const op: OperatorCode = cityId === 'mel' ? 'MEL' : 'SYD';
-    const agencyIds =
-      cityId === 'mel'
-        ? ['au3:ab:1', 'au3:ac:1', 'au3:ad:1', 'au3:aa:1', 'au3:af:1']
-        : ['au2:mt:SMNW', 'au2:st:SydneyTrains', 'au2:lr:SLR', 'au2:fr:SF', 'au2:bs:2508', 'au2:bs:2509'];
-    const mapAuMode = (m: string): TransitRoute['cityMode'] => {
-      const low = m.toLowerCase();
-      if (low.includes('ferry')) return 'ferry';
-      if (low.includes('tram') || low.includes('light')) return 'tram';
-      if (low.includes('rail') || low.includes('train') || low.includes('metro')) return 'mtr';
-      return 'bus';
-    };
-    const rawRoutes: Record<string, unknown>[] = [];
-    await Promise.all(
-      agencyIds.map(async (aid) => {
-        try {
-          const res = await fetch(`https://anytrip.com.au/api/v3/region/${region}/agency/${encodeURIComponent(aid)}`).then((r) => r.json());
-          for (const rt of res?.response?.routes || []) rawRoutes.push(rt);
-        } catch {
-          // CORS-restricted on static web browser; works natively via CapacitorHttp
-        }
-      })
-    );
-    const seen = new Set<string>();
-    const routes: TransitRoute[] = [];
-    for (const rt of rawRoutes) {
-      const modeStr = String(rt.mode || '');
-      if (modeStr.includes('school')) continue;
-      const rName = String(rt.name || rt.id || '').trim();
-      if (!rName) continue;
-      const longN = String(rt.longName || rName).trim();
-      const parts = longN.split(/\s+to\s+|\s+-\s+|\s+and\s+/i);
-      const origN = parts.length >= 2 ? parts[0].trim() : rName;
-      const destN = parts.length >= 2 ? parts[parts.length - 1].trim() : longN;
-      const mode = mapAuMode(modeStr);
-      const k = `${mode}|${rName}|${longN}`;
-      if (seen.has(k)) continue;
-      seen.add(k);
-      routes.push({
-        id: `${op}|${rt.id}|0`,
-        operator: op,
-        city: cityId,
-        cityMode: mode,
-        externalLineId: String(rt.id),
-        route: rName,
-        orig_en: origN,
-        orig_tc: origN,
-        dest_en: destN,
-        dest_tc: destN,
-        stops: [],
-        stopsLoaded: false,
-      });
-    }
-    return { routes, stops: {}, physicalStops: [] };
-  }
-  if (cityId === 'tpe') {
     try {
-      const items = await fetch(
-        'https://data.ntpc.gov.tw/api/datasets/0ee4e6bf-cee6-4ec8-8fe1-71f544015127/json?page=0&size=2000'
-      ).then((r) => r.json());
+      const [railLines, busLines, snap] = await Promise.all([
+        fetchExternalJson<Record<string, unknown>[]>(
+          'https://api.tfl.gov.uk/Line/Mode/tube,elizabeth-line,dlr,overground,tram,river-bus,cable-car'
+        ),
+        fetchExternalJson<Record<string, unknown>[]>('https://api.tfl.gov.uk/Line/Mode/bus'),
+        snapshotPromise,
+      ]);
+      const mapMode = (m: string) =>
+        m === 'bus' ? 'bus' : m === 'dlr' ? 'lrt' : m === 'tram' ? 'tram' : m === 'river-bus' ? 'ferry' : 'mtr';
       const routes: TransitRoute[] = [];
-      for (const it of Array.isArray(items) ? items : []) {
-        const rid = String(it.Id || it.routeid || '');
-        const rName = String(it.nameZh || it.nameEn || rid).trim();
-        if (!rid || !rName) continue;
-        const dep = String(it.departureEn || it.departureZh || 'Origin');
-        const dest = String(it.destinationEn || it.destinationZh || 'Terminus');
+      for (const line of [...railLines, ...busLines]) {
+        const secs = Array.isArray(line.routeSections) ? (line.routeSections as Record<string, string>[]) : [];
+        const modeName = String(line.modeName || 'bus');
+        for (const dir of ['outbound', 'inbound'] as const) {
+          const sec =
+            secs.find((s) => String(s.direction || '').toLowerCase() === dir) ||
+            (dir === 'outbound' ? secs[0] : secs[1]) ||
+            secs[0];
+          const orig = sec?.originationName || (dir === 'inbound' ? String(line.name || line.id) : modeName);
+          const dest = sec?.destinationName || (dir === 'inbound' ? modeName : String(line.name || line.id));
+          routes.push({
+            id: `TFL|${line.id}|${dir}`,
+            operator: 'TFL',
+            city: 'lon',
+            cityMode: mapMode(modeName),
+            externalLineId: String(line.id),
+            directionName: dir,
+            route: String(line.name || line.id),
+            orig_en: orig,
+            orig_tc: orig,
+            dest_en: dest,
+            dest_tc: dest,
+            stops: [],
+            stopsLoaded: false,
+          });
+        }
+      }
+      if (routes.length > 0) {
+        return mergeCityPayloads({ routes, stops: {}, physicalStops: [] }, snap);
+      }
+    } catch {
+      // fall through to local city snapshot
+    }
+    const snap = await snapshotPromise;
+    return { routes: snap.routes || [], stops: snap.stops || {}, physicalStops: snap.physicalStops || [] };
+  }
+
+  if (cityId === 'sg') {
+    const snap = await snapshotPromise;
+    try {
+      const [stopsRaw, servicesRaw] = await Promise.all([
+        fetchExternalJson<Record<string, [number, number, string, string]>>('https://data.busrouter.sg/v1/stops.min.json'),
+        fetchExternalJson<Record<string, { name: string; routes: string[][] }>>('https://data.busrouter.sg/v1/services.min.json'),
+      ]);
+      const stops: Record<string, StopPoint> = {};
+      for (const [sid, tuple] of Object.entries(stopsRaw || {})) {
+        stops[sid] = {
+          id: sid,
+          code: sid,
+          name_en: tuple[3] ? `${tuple[2]} (${tuple[3]})` : String(tuple[2]),
+          name_tc: tuple[3] ? `${tuple[2]} (${tuple[3]})` : String(tuple[2]),
+          lat: Number(tuple[1]),
+          lng: Number(tuple[0]),
+        };
+      }
+      const routes: TransitRoute[] = [];
+      for (const [svcNo, svc] of Object.entries(servicesRaw || {})) {
+        (svc.routes || []).forEach((stopArr, idx) => {
+          if (!Array.isArray(stopArr) || stopArr.length < 2) return;
+          const bound = idx === 0 ? 'O' : 'I';
+          routes.push({
+            id: `SGBUS|${svcNo}|${bound}`,
+            operator: 'SGBUS',
+            city: 'sg',
+            cityMode: 'bus',
+            route: svcNo,
+            bound,
+            orig_en: stops[stopArr[0]]?.name_en || svc.name,
+            orig_tc: stops[stopArr[0]]?.name_tc || svc.name,
+            dest_en: stops[stopArr[stopArr.length - 1]]?.name_en || svc.name,
+            dest_tc: stops[stopArr[stopArr.length - 1]]?.name_tc || svc.name,
+            stops: stopArr,
+            stopsLoaded: true,
+          });
+        });
+      }
+      if (routes.length > 0) {
+        return mergeCityPayloads({ routes, stops, physicalStops: [] }, snap);
+      }
+    } catch {
+      // fall back to full SG snapshot
+    }
+    return { routes: snap.routes || [], stops: snap.stops || {}, physicalStops: snap.physicalStops || [] };
+  }
+
+  if (cityId === 'syd' || cityId === 'mel') {
+    const snap = await snapshotPromise;
+    if (isCapacitorNative()) {
+      const region = cityId === 'mel' ? 'au3' : 'au2';
+      const op: OperatorCode = cityId === 'mel' ? 'MEL' : 'SYD';
+      const agencyIds =
+        cityId === 'mel'
+          ? ['au3:ab:1', 'au3:ac:1', 'au3:ad:1', 'au3:aa:1', 'au3:af:1']
+          : ['au2:mt:SMNW', 'au2:st:SydneyTrains', 'au2:lr:SLR', 'au2:fr:SF', 'au2:bs:2508', 'au2:bs:2509'];
+      const mapAuMode = (m: string): TransitRoute['cityMode'] => {
+        const low = m.toLowerCase();
+        if (low.includes('ferr')) return 'ferry';
+        if (low.includes('tram') || low.includes('light')) return 'tram';
+        if (low.includes('rail') || low.includes('train') || low.includes('metro')) return 'mtr';
+        return 'bus';
+      };
+      const rawRoutes: Record<string, unknown>[] = [];
+      await Promise.all(
+        agencyIds.map(async (aid) => {
+          try {
+            const res = await fetchExternalJson<{ response?: { routes?: Record<string, unknown>[] } }>(
+              `https://anytrip.com.au/api/v3/region/${region}/agency/${encodeURIComponent(aid)}`
+            );
+            for (const rt of res?.response?.routes || []) rawRoutes.push(rt);
+          } catch {
+            // ignore partial upstream error
+          }
+        })
+      );
+      const seen = new Set<string>();
+      const routes: TransitRoute[] = [];
+      for (const rt of rawRoutes) {
+        const modeStr = String(rt.mode || '');
+        if (modeStr.includes('school')) continue;
+        const rName = String(rt.name || rt.id || '').trim();
+        if (!rName) continue;
+        const longN = String(rt.longName || rName).trim();
+        const parts = longN.split(/\s+to\s+|\s+-\s+|\s+and\s+/i);
+        const origN = parts.length >= 2 ? parts[0].trim() : rName;
+        const destN = parts.length >= 2 ? parts[parts.length - 1].trim() : longN;
+        const mode = mapAuMode(modeStr);
+        const k = `${mode}|${rName}|${longN}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
         routes.push({
-          id: `TPEBUS|NTPC:${rid}|0`,
-          operator: 'TPEBUS',
-          city: 'tpe',
-          cityMode: 'bus',
-          externalLineId: `NTPC:${rid}`,
-          goBack: '0',
+          id: `${op}|${rt.id}|0`,
+          operator: op,
+          city: cityId,
+          cityMode: mode,
+          externalLineId: String(rt.id),
           route: rName,
-          orig_en: dep,
-          orig_tc: String(it.departureZh || dep),
-          dest_en: dest,
-          dest_tc: String(it.destinationZh || dest),
+          orig_en: origN,
+          orig_tc: origN,
+          dest_en: destN,
+          dest_tc: destN,
           stops: [],
           stopsLoaded: false,
         });
       }
-      return { routes, stops: {}, physicalStops: [] };
-    } catch {
-      return { routes: [], stops: {}, physicalStops: [] };
+      if (routes.length > 0) {
+        return mergeCityPayloads({ routes, stops: {}, physicalStops: [] }, snap);
+      }
     }
+    return { routes: snap.routes || [], stops: snap.stops || {}, physicalStops: snap.physicalStops || [] };
   }
-  if (cityId === 'sg') {
-    const [stopsRaw, servicesRaw] = await Promise.all([
-      fetch('https://data.busrouter.sg/v1/stops.min.json').then((r) => r.json()),
-      fetch('https://data.busrouter.sg/v1/services.min.json').then((r) => r.json()),
-    ]);
-    const stops: Record<string, StopPoint> = {};
-    for (const [sid, tuple] of Object.entries(stopsRaw as Record<string, [number, number, string, string]>)) {
-      stops[sid] = {
-        id: sid,
-        code: sid,
-        name_en: tuple[3] ? `${tuple[2]} (${tuple[3]})` : String(tuple[2]),
-        name_tc: tuple[3] ? `${tuple[2]} (${tuple[3]})` : String(tuple[2]),
-        lat: Number(tuple[1]),
-        lng: Number(tuple[0]),
-      };
+
+  if (cityId === 'tpe') {
+    const snap = await snapshotPromise;
+    if (isCapacitorNative()) {
+      try {
+        const items = await fetchExternalJson<Record<string, unknown>[]>(
+          'https://data.ntpc.gov.tw/api/datasets/0ee4e6bf-cee6-4ec8-8fe1-71f544015127/json?page=0&size=600'
+        );
+        const extraRoutes: TransitRoute[] = [];
+        for (const it of Array.isArray(items) ? items : []) {
+          const rid = String(it.Id || it.routeid || '');
+          const rName = String(it.nameZh || it.nameEn || rid).trim();
+          if (!rid || !rName) continue;
+          const dep = String(it.departureEn || it.departureZh || 'Origin');
+          const dest = String(it.destinationEn || it.destinationZh || 'Terminus');
+          extraRoutes.push({
+            id: `TPEBUS|NTPC:${rid}|0`,
+            operator: 'TPEBUS',
+            city: 'tpe',
+            cityMode: 'bus',
+            externalLineId: `NTPC:${rid}`,
+            goBack: '0',
+            route: rName,
+            orig_en: dep,
+            orig_tc: String(it.departureZh || dep),
+            dest_en: dest,
+            dest_tc: String(it.destinationZh || dest),
+            stops: [],
+            stopsLoaded: false,
+          });
+        }
+        if (extraRoutes.length > 0) {
+          return mergeCityPayloads(snap, { routes: extraRoutes, stops: {}, physicalStops: [] });
+        }
+      } catch {
+        // use bundled TPE snapshot
+      }
     }
-    const routes: TransitRoute[] = [];
-    for (const [svcNo, svc] of Object.entries(servicesRaw as Record<string, { name: string; routes: string[][] }>)) {
-      (svc.routes || []).forEach((stopArr, idx) => {
-        if (!Array.isArray(stopArr) || stopArr.length < 2) return;
-        const bound = idx === 0 ? 'O' : 'I';
-        routes.push({
-          id: `SGBUS|${svcNo}|${bound}`,
-          operator: 'SGBUS',
-          city: 'sg',
-          cityMode: 'bus',
-          route: svcNo,
-          bound,
-          orig_en: stops[stopArr[0]]?.name_en || svc.name,
-          orig_tc: stops[stopArr[0]]?.name_tc || svc.name,
-          dest_en: stops[stopArr[stopArr.length - 1]]?.name_en || svc.name,
-          dest_tc: stops[stopArr[stopArr.length - 1]]?.name_tc || svc.name,
-          stops: stopArr,
-          stopsLoaded: true,
-        });
-      });
-    }
-    return { routes, stops, physicalStops: [] };
+    return { routes: snap.routes || [], stops: snap.stops || {}, physicalStops: snap.physicalStops || [] };
   }
-  return { routes: [], stops: {}, physicalStops: [] };
+
+  // Seoul (sel) and any other snapshot-backed city
+  const snap = await snapshotPromise;
+  return { routes: snap.routes || [], stops: snap.stops || {}, physicalStops: snap.physicalStops || [] };
 }
 
 export function loadCityStore(cityId: CityId, forceRefresh = false): Promise<ReferenceStore> {
@@ -281,14 +411,25 @@ export function loadCityStore(cityId: CityId, forceRefresh = false): Promise<Ref
   const p = (async () => {
     if (isStandaloneEdition()) {
       const standaloneData = await fetchStandaloneCityRoutes(cityId);
+      cityPhysicalStopsCache.set(cityId, standaloneData.physicalStops || []);
       return buildReferenceStoreFromCityPayload(standaloneData);
     }
-    const data = await callCityAction<{
-      routes: TransitRoute[];
-      stops: Record<string, StopPoint>;
-      physicalStops: PhysicalStop[];
-    }>('cityRoutes', { city: cityId });
-    return buildReferenceStoreFromCityPayload(data);
+    try {
+      const data = await callCityAction<{
+        routes: TransitRoute[];
+        stops: Record<string, StopPoint>;
+        physicalStops: PhysicalStop[];
+      }>('cityRoutes', { city: cityId });
+      if ((data.routes?.length || 0) > 0) {
+        cityPhysicalStopsCache.set(cityId, data.physicalStops || []);
+        return buildReferenceStoreFromCityPayload(data);
+      }
+    } catch {
+      // fall through to bundled snapshot
+    }
+    const snap = await loadCitySnapshot(cityId);
+    cityPhysicalStopsCache.set(cityId, snap.physicalStops || []);
+    return buildReferenceStoreFromCityPayload(snap);
   })().catch((err) => {
     cityStoreCache.delete(cityId);
     throw err;
@@ -314,55 +455,95 @@ export async function hydrateCityRouteStops(
   const cacheKey = `${cityId}:${route.id}:${dir}`;
   if (!routeStopsCache.has(cacheKey)) {
     const p = (async () => {
-      if (isStandaloneEdition() && cityId === 'lon' && route.externalLineId) {
-        const res = await fetch(
-          `https://api.tfl.gov.uk/Line/${encodeURIComponent(route.externalLineId)}/Route/Sequence/${dir}`
-        ).then((r) => r.json());
-        const byId = new Map<string, StopPoint>();
-        for (const sp of res.stations || []) {
-          const sid = sp.stationId || sp.id;
-          if (sid) {
-            byId.set(sid, { id: sid, name_en: sp.name, name_tc: sp.name, lat: Number(sp.lat), lng: Number(sp.lon) });
-          }
-        }
-        const ids: string[] = res.orderedLineRoutes?.[0]?.naptanIds || Array.from(byId.keys());
-        const stops = ids.map((id) => byId.get(id)).filter((x): x is StopPoint => Boolean(x));
-        return { stops };
-      }
-      if (isStandaloneEdition() && (cityId === 'syd' || cityId === 'mel') && (route.externalTripId || route.externalLineId)) {
-        const region = cityId === 'mel' ? 'au3' : 'au2';
-        let tripId = route.externalTripId || '';
-        if (!tripId && route.externalLineId) {
-          const rd = await fetch(`https://anytrip.com.au/api/v3/region/${region}/route/${encodeURIComponent(route.externalLineId)}`)
-            .then((r) => r.json())
-            .catch(() => null);
-          tripId = rd?.response?.tripInstances?.[0]?.tripInstance?.trip?.id || rd?.response?.tripInstances?.[0]?.trip?.id || '';
-          if (!tripId && Array.isArray(rd?.response?.validDates)) {
-            const sel = String(rd.response.selectedDate || '');
-            for (const d of rd.response.validDates.filter((x: string) => String(x) !== sel).slice(0, 2)) {
-              const rdAlt = await fetch(
-                `https://anytrip.com.au/api/v3/region/${region}/route/${encodeURIComponent(route.externalLineId)}?date=${encodeURIComponent(d)}`
-              )
-                .then((r) => r.json())
-                .catch(() => null);
-              tripId = rdAlt?.response?.tripInstances?.[0]?.tripInstance?.trip?.id || rdAlt?.response?.tripInstances?.[0]?.trip?.id || '';
-              if (tripId) break;
+      if (isStandaloneEdition()) {
+        if (cityId === 'lon' && route.externalLineId) {
+          try {
+            const res = await fetchExternalJson<{
+              stations?: { stationId?: string; id?: string; name: string; lat: number; lon: number }[];
+              orderedLineRoutes?: { naptanIds?: string[] }[];
+            }>(
+              `https://api.tfl.gov.uk/Line/${encodeURIComponent(route.externalLineId)}/Route/Sequence/${dir}`
+            );
+            const byId = new Map<string, StopPoint>();
+            for (const sp of res.stations || []) {
+              const sid = sp.stationId || sp.id;
+              if (sid) {
+                byId.set(sid, { id: sid, name_en: sp.name, name_tc: sp.name, lat: Number(sp.lat), lng: Number(sp.lon) });
+              }
             }
+            const ids: string[] = res.orderedLineRoutes?.[0]?.naptanIds || Array.from(byId.keys());
+            const stops = ids.map((id) => byId.get(id)).filter((x): x is StopPoint => Boolean(x));
+            if (stops.length > 0) return { stops };
+          } catch {
+            // fallback to snapshot below
           }
         }
-        if (!tripId) return { stops: [] };
-        const td = await fetch(`https://anytrip.com.au/api/v3/region/${region}/trip/${encodeURIComponent(tripId)}`).then((r) => r.json());
-        const stops: StopPoint[] = [];
-        for (const item of td?.response?.pattern || []) {
-          const sp = item?.stop;
-          const lat = Number(sp?.coordinates?.lat);
-          const lng = Number(sp?.coordinates?.lon);
-          if (!sp || !Number.isFinite(lat) || !Number.isFinite(lng)) continue;
-          const nm = String(sp.name?.station_name || sp.fullName || sp.id);
-          stops.push({ id: String(sp.id), code: sp.code || sp.id, name_en: nm, name_tc: nm, lat, lng });
+        if ((cityId === 'syd' || cityId === 'mel') && isCapacitorNative() && (route.externalTripId || route.externalLineId)) {
+          try {
+            const region = cityId === 'mel' ? 'au3' : 'au2';
+            let tripId = route.externalTripId || '';
+            if (!tripId && route.externalLineId) {
+              const rd = await fetchExternalJson<{
+                response?: {
+                  selectedDate?: string;
+                  validDates?: string[];
+                  tripInstances?: { tripInstance?: { trip?: { id?: string } }; trip?: { id?: string } }[];
+                };
+              }>(`https://anytrip.com.au/api/v3/region/${region}/route/${encodeURIComponent(route.externalLineId)}`).catch(() => null);
+              tripId =
+                rd?.response?.tripInstances?.[0]?.tripInstance?.trip?.id ||
+                rd?.response?.tripInstances?.[0]?.trip?.id ||
+                '';
+              if (!tripId && Array.isArray(rd?.response?.validDates)) {
+                const sel = String(rd.response.selectedDate || '');
+                for (const d of rd.response.validDates.filter((x) => String(x) !== sel).slice(0, 2)) {
+                  const rdAlt = await fetchExternalJson<{
+                    response?: {
+                      tripInstances?: { tripInstance?: { trip?: { id?: string } }; trip?: { id?: string } }[];
+                    };
+                  }>(
+                    `https://anytrip.com.au/api/v3/region/${region}/route/${encodeURIComponent(route.externalLineId)}?date=${encodeURIComponent(d)}`
+                  ).catch(() => null);
+                  tripId =
+                    rdAlt?.response?.tripInstances?.[0]?.tripInstance?.trip?.id ||
+                    rdAlt?.response?.tripInstances?.[0]?.trip?.id ||
+                    '';
+                  if (tripId) break;
+                }
+              }
+            }
+            if (tripId) {
+              const td = await fetchExternalJson<{
+                response?: {
+                  pattern?: { stop?: { id?: string; code?: string; fullName?: string; name?: { station_name?: string }; coordinates?: { lat?: number; lon?: number } } }[];
+                };
+              }>(`https://anytrip.com.au/api/v3/region/${region}/trip/${encodeURIComponent(tripId)}`);
+              const stops: StopPoint[] = [];
+              for (const item of td?.response?.pattern || []) {
+                const sp = item?.stop;
+                const lat = Number(sp?.coordinates?.lat);
+                const lng = Number(sp?.coordinates?.lon);
+                if (!sp || !Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+                const nm = String(sp.name?.station_name || sp.fullName || sp.id);
+                stops.push({ id: String(sp.id), code: sp.code || sp.id, name_en: nm, name_tc: nm, lat, lng });
+              }
+              if (stops.length > 0) return { stops };
+            }
+          } catch {
+            // fallback to snapshot below
+          }
         }
-        return { stops };
+        const snap = await loadCitySnapshot(cityId);
+        const snapRoute = (snap.routes || []).find((r) => r.id === route.id);
+        if (snapRoute && snapRoute.stops?.length > 0) {
+          const snapStops = snapRoute.stops
+            .map((sid) => snap.stops?.[sid])
+            .filter((s): s is StopPoint => Boolean(s));
+          if (snapStops.length > 0) return { stops: snapStops };
+        }
+        return buildSynthStops(cityId, route);
       }
+
       return callCityAction<{ stops: StopPoint[]; polyline?: [number, number][] }>('cityRouteStops', {
         city: cityId,
         routeId: route.id,
@@ -402,7 +583,16 @@ export async function fetchCityNearbyStops(
   lng: number,
   radius: number
 ): Promise<PhysicalStop[]> {
-  if (cityId === 'hk' || isStandaloneEdition()) return [];
+  if (cityId === 'hk') return [];
+  if (isStandaloneEdition()) {
+    const cached = cityPhysicalStopsCache.get(cityId) || (await loadCitySnapshot(cityId)).physicalStops || [];
+    const maxR = Math.max(radius, 800);
+    const ranked = cached
+      .map((ps) => ({ ...ps, distance: Math.round(havMeters(lat, lng, ps.lat, ps.lng)) }))
+      .sort((a, b) => (a.distance ?? 0) - (b.distance ?? 0));
+    const within = ranked.filter((s) => (s.distance ?? 0) <= maxR).slice(0, 60);
+    return within.length > 0 ? within : ranked.slice(0, 25);
+  }
   const res = await callCityAction<{ stops?: PhysicalStop[] }>('cityNearbyStops', {
     city: cityId,
     lat,

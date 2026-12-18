@@ -252,6 +252,103 @@ export const TransitSearch: React.FC<TransitSearchProps> = (props) => {
   const c = COPY[lang];
   const cityCfg = CITY_BY_ID[cityId] || CITY_BY_ID.hk;
   const activeModes = cityCfg.modes || MODE_TABS;
+
+  const modeCounts = useMemo<Record<SearchModeTab, number>>(() => {
+    const customRed = cityId === 'hk' ? customRedRoutes : [];
+    const seenRecent = new Set<string>();
+    let recentCount = 0;
+    for (const rid of recentRouteIds) {
+      if (seenRecent.has(rid)) continue;
+      seenRecent.add(rid);
+      if (store.routesById.has(rid) || customRed.some((cr) => cr.id === rid)) {
+        recentCount += 1;
+      }
+    }
+    const cityNonHkBus = store.routes.filter((r) => r.city && r.city !== 'hk' && r.cityMode === 'bus').length;
+    const cityNonHkMinibus = store.routes.filter((r) => r.city && r.city !== 'hk' && r.cityMode === 'minibus').length;
+    const cityNonHkMtr = store.routes.filter((r) => r.city && r.city !== 'hk' && r.cityMode === 'mtr').length;
+    const cityNonHkLrt = store.routes.filter((r) => r.city && r.city !== 'hk' && r.cityMode === 'lrt').length;
+    const cityNonHkTram = store.routes.filter((r) => r.city && r.city !== 'hk' && r.cityMode === 'tram').length;
+    const cityNonHkFerry = store.routes.filter((r) => r.city && r.city !== 'hk' && r.cityMode === 'ferry').length;
+
+    const busCount =
+      cityId === 'hk'
+        ? store.routesByOperator.KMB.length +
+          store.routesByOperator.LWB.length +
+          store.routesByOperator.CTB.length +
+          store.routesByOperator.NLB.length +
+          store.routesByOperator.MTRB.length +
+          store.routesByOperator.DB.length +
+          store.routesByOperator.PI.length +
+          store.routesByOperator.XB.length
+        : cityNonHkBus;
+    const minibusCount =
+      cityId === 'hk'
+        ? store.routesByOperator.GMB.length + store.routesByOperator.RMB.length + customRed.length
+        : cityNonHkMinibus;
+
+    return {
+      recent: recentCount,
+      all: store.routes.length + customRed.length,
+      bus: busCount,
+      minibus: minibusCount,
+      mtr: (cityId === 'hk' ? store.routesByOperator.MTR.length : 0) + cityNonHkMtr,
+      lrt: (cityId === 'hk' ? store.routesByOperator.LRT.length : 0) + cityNonHkLrt,
+      tram: (cityId === 'hk' ? store.routesByOperator.TRAM.length : 0) + cityNonHkTram,
+      ferry: (cityId === 'hk' ? store.routesByOperator.FERRY.length : 0) + cityNonHkFerry,
+    };
+  }, [store, cityId, recentRouteIds, customRedRoutes]);
+
+  const visibleModes = useMemo<SearchModeTab[]>(() => {
+    const storeCity = store.routes[0]?.city || 'hk';
+    if (cityLoading || storeCity !== cityId) {
+      return activeModes.filter((m) => m !== 'recent' || modeCounts.recent > 0);
+    }
+    return activeModes.filter((m) => modeCounts[m] > 0);
+  }, [activeModes, cityLoading, store.routes, cityId, modeCounts]);
+
+  const visibleBusFilters = useMemo<BusFilter[]>(() => {
+    if (cityId !== 'hk') return [];
+    return (['all', 'KMB', 'LWB', 'CTB', 'NLB', 'MTRB', 'DB', 'PI', 'XB'] as BusFilter[]).filter((bf) =>
+      bf === 'all' ? modeCounts.bus > 0 : (store.routesByOperator[bf]?.length || 0) > 0
+    );
+  }, [cityId, modeCounts.bus, store.routesByOperator]);
+
+  const visibleMinibusFilters = useMemo<MinibusFilter[]>(() => {
+    if (cityId !== 'hk') return [];
+    return (['all', 'green', 'red'] as MinibusFilter[]).filter((mf) =>
+      mf === 'all'
+        ? modeCounts.minibus > 0
+        : mf === 'green'
+        ? store.routesByOperator.GMB.length > 0
+        : store.routesByOperator.RMB.length + customRedRoutes.length > 0
+    );
+  }, [cityId, modeCounts.minibus, store.routesByOperator, customRedRoutes.length]);
+
+  useEffect(() => {
+    const storeCity = store.routes[0]?.city || 'hk';
+    if (cityLoading || storeCity !== cityId) return;
+    if (visibleModes.length > 0 && !visibleModes.includes(modeTab)) {
+      onModeTabChange(visibleModes.includes('all') ? 'all' : visibleModes[0]);
+    }
+  }, [cityLoading, store.routes, cityId, visibleModes, modeTab, onModeTabChange]);
+
+  useEffect(() => {
+    if (cityId === 'hk' && modeTab === 'bus' && busFilter !== 'all' && !visibleBusFilters.includes(busFilter)) {
+      onBusFilterChange('all');
+    }
+  }, [cityId, modeTab, busFilter, visibleBusFilters, onBusFilterChange]);
+
+  useEffect(() => {
+    if (
+      cityId === 'hk' &&
+      modeTab === 'minibus' &&
+      minibusFilter !== 'all' &&
+      !visibleMinibusFilters.includes(minibusFilter)
+    ) {
+      onMinibusFilterChange('all');
+    }
+  }, [cityId, modeTab, minibusFilter, visibleMinibusFilters, onMinibusFilterChange]);
   const listRef = useRef<HTMLDivElement | null>(null);
   const [renderCap, setRenderCap] = useState(140);
   const [keypadOpen, setKeypadOpen] = useState(true);
@@ -400,6 +497,9 @@ export const TransitSearch: React.FC<TransitSearchProps> = (props) => {
     <div
       className="gq-canvas"
       data-transit-view={subView}
+      data-active-city={cityId}
+      data-store-city={store.routes[0]?.city || 'hk'}
+      data-city-loading={cityLoading ? 'true' : 'false'}
       style={{
         display: 'flex',
         flexDirection: 'column',
@@ -980,47 +1080,49 @@ export const TransitSearch: React.FC<TransitSearchProps> = (props) => {
             </div>
 
             {/* Mode filter chips slider */}
-            <HorizontalChipSlider
-              role="tablist"
-              ariaLabel="Transit modes"
-              dataAttr={{ 'data-mode-tabs': 'true' }}
-            >
-              {activeModes.map((t) => {
-                const active = modeTab === t && subView === 'routes';
-                return (
-                  <button
-                    key={t}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    data-mode-tab={t}
-                    onClick={() => {
-                      onModeTabChange(t);
-                      if (subView !== 'routes') onSubViewChange('routes');
-                    }}
-                    className={active ? 'gq-chip gq-chip--selected' : 'gq-chip'}
-                    style={{
-                      height: 34,
-                      padding: '0 12px',
-                      fontSize: 13.5,
-                      flexShrink: 0,
-                    }}
-                  >
-                    {active && <CheckIcon size={11} />}
-                    <span>{getModeLabel(cityId, t, c.tabs[t], lang)}</span>
-                  </button>
-                );
-              })}
-            </HorizontalChipSlider>
+            {visibleModes.length > 0 && (
+              <HorizontalChipSlider
+                role="tablist"
+                ariaLabel="Transit modes"
+                dataAttr={{ 'data-mode-tabs': 'true' }}
+              >
+                {visibleModes.map((t) => {
+                  const active = modeTab === t && subView === 'routes';
+                  return (
+                    <button
+                      key={t}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      data-mode-tab={t}
+                      onClick={() => {
+                        onModeTabChange(t);
+                        if (subView !== 'routes') onSubViewChange('routes');
+                      }}
+                      className={active ? 'gq-chip gq-chip--selected' : 'gq-chip'}
+                      style={{
+                        height: 34,
+                        padding: '0 12px',
+                        fontSize: 13.5,
+                        flexShrink: 0,
+                      }}
+                    >
+                      {active && <CheckIcon size={11} />}
+                      <span>{getModeLabel(cityId, t, c.tabs[t], lang)}</span>
+                    </button>
+                  );
+                })}
+              </HorizontalChipSlider>
+            )}
 
             {/* Operator sub-filter chips slider (HK Bus includes KMB, LWB, Citybus, NLB, Discovery Bay, Park Island) */}
-            {cityId === 'hk' && subView === 'routes' && modeTab === 'bus' && (
+            {cityId === 'hk' && subView === 'routes' && modeTab === 'bus' && visibleBusFilters.length > 0 && (
               <HorizontalChipSlider
                 role="group"
                 ariaLabel="Bus operators"
                 dataAttr={{ 'data-bus-filters': 'true' }}
               >
-                {(['all', 'KMB', 'LWB', 'CTB', 'NLB', 'MTRB', 'DB', 'PI', 'XB'] as BusFilter[]).map((bf) => {
+                {visibleBusFilters.map((bf) => {
                   const active = busFilter === bf;
                   return (
                     <button
@@ -1040,13 +1142,13 @@ export const TransitSearch: React.FC<TransitSearchProps> = (props) => {
               </HorizontalChipSlider>
             )}
 
-            {cityId === 'hk' && subView === 'routes' && modeTab === 'minibus' && (
+            {cityId === 'hk' && subView === 'routes' && modeTab === 'minibus' && visibleMinibusFilters.length > 0 && (
               <HorizontalChipSlider
                 role="group"
                 ariaLabel="Minibus types"
                 dataAttr={{ 'data-minibus-filters': 'true' }}
               >
-                {(['all', 'green', 'red'] as MinibusFilter[]).map((mf) => {
+                {visibleMinibusFilters.map((mf) => {
                   const active = minibusFilter === mf;
                   return (
                     <button

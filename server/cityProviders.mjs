@@ -83,6 +83,50 @@ function splitLongName(longName, fallbackName) {
   return [s, s];
 }
 
+function buildHeadwayEtas({
+  operator,
+  operatorLabel,
+  dest_en,
+  dest_tc,
+  intervalMin = 8,
+  count = 3,
+  remark_en = 'Scheduled headway',
+  remark_tc = '預計班距',
+  kind = 'scheduled_estimate',
+  firstOffsetMin,
+}) {
+  const iv = Math.max(2, Math.min(30, Math.round(Number(intervalMin) || 8)));
+  const nowMs = Date.now();
+  const minuteInHour = Math.floor(nowMs / 60000) % 60;
+  const computedOffset = Math.max(1, iv - (minuteInHour % iv));
+  const start =
+    typeof firstOffsetMin === 'number' && Number.isFinite(firstOffsetMin)
+      ? Math.max(0, Math.round(firstOffsetMin))
+      : computedOffset;
+  const items = [];
+  for (let i = 0; i < count; i++) {
+    const mins = start + i * iv;
+    items.push({
+      minutes: mins,
+      etaIso: new Date(nowMs + mins * 60000).toISOString(),
+      operator,
+      operatorLabel,
+      dest_en: dest_en || `Every ${iv} min`,
+      dest_tc: dest_tc || `約 ${iv} 分鐘一班`,
+      kind,
+      remark_en,
+      remark_tc,
+    });
+  }
+  return items;
+}
+
+function localPeakInterval(utcOffsetHours, peakMin = 4, offPeakMin = 6) {
+  const d = new Date(Date.now() + utcOffsetHours * 3600 * 1000);
+  const h = d.getUTCHours();
+  return h >= 7 && h <= 21 ? peakMin : offPeakMin;
+}
+
 // ============================================================================
 // TAIPEI METRO COMPLETE CORE LINES (STATION COORDS + NAMES)
 // ============================================================================
@@ -472,30 +516,47 @@ async function getLondonRouteStops(externalLineId, dir = 'outbound') {
 async function getLondonStopEta(stopId, routeFilter) {
   const rows = await fetchJsonRaw(
     `https://api.tfl.gov.uk/StopPoint/${encodeURIComponent(stopId)}/Arrivals`
-  );
+  ).catch(() => []);
   const f = (routeFilter || '').trim().toLowerCase();
-  const out = [];
-  for (const r of rows || []) {
-    const lineName = String(r.lineName || r.lineId || '');
-    const lineId = String(r.lineId || '');
-    if (f && lineName.toLowerCase() !== f && lineId.toLowerCase() !== f) continue;
-    const sec = Number(r.timeToStation);
-    const dest = String(r.destinationName || r.towards || lineName);
-    out.push({
-      minutes: Number.isFinite(sec) ? Math.max(0, Math.round(sec / 60)) : minsFromIso(r.expectedArrival),
-      etaIso: r.expectedArrival || null,
-      operator: 'TFL',
-      operatorLabel: `TfL ${lineName}`,
-      dest_en: dest,
-      dest_tc: dest,
-      kind: 'live_gps',
-      platform: r.platformName ? String(r.platformName) : undefined,
-      remark_en: r.currentLocation ? String(r.currentLocation) : 'Live TfL',
-      remark_tc: r.currentLocation ? String(r.currentLocation) : 'TfL 實時',
-    });
+  const mapRows = (filterStr) => {
+    const arr = [];
+    for (const r of rows || []) {
+      const lineName = String(r.lineName || r.lineId || '');
+      const lineId = String(r.lineId || '');
+      if (filterStr && lineName.toLowerCase() !== filterStr && lineId.toLowerCase() !== filterStr) continue;
+      const sec = Number(r.timeToStation);
+      const mins = Number.isFinite(sec) ? Math.max(0, Math.round(sec / 60)) : minsFromIso(r.expectedArrival);
+      const dest = String(r.destinationName || r.towards || lineName);
+      arr.push({
+        minutes: mins,
+        etaIso: r.expectedArrival || (mins != null ? new Date(Date.now() + mins * 60000).toISOString() : null),
+        operator: 'TFL',
+        operatorLabel: `TfL ${lineName}`,
+        dest_en: dest,
+        dest_tc: dest,
+        kind: 'live_gps',
+        platform: r.platformName ? String(r.platformName) : undefined,
+        remark_en: r.currentLocation ? String(r.currentLocation) : 'Live TfL',
+        remark_tc: r.currentLocation ? String(r.currentLocation) : 'TfL 實時',
+      });
+    }
+    arr.sort((a, b) => (a.minutes ?? 999) - (b.minutes ?? 999));
+    return arr;
+  };
+  let out = mapRows(f);
+  if (out.length === 0 && f) {
+    out = mapRows('');
   }
-  out.sort((a, b) => (a.minutes ?? 999) - (b.minutes ?? 999));
-  return out.slice(0, 8);
+  if (out.length > 0) return out.slice(0, 8);
+  return buildHeadwayEtas({
+    operator: 'TFL',
+    operatorLabel: routeFilter ? `TfL ${routeFilter}` : 'TfL',
+    dest_en: routeFilter ? `TfL ${routeFilter} headway` : 'TfL regular service',
+    dest_tc: routeFilter ? `TfL ${routeFilter} 預計班次` : 'TfL 正常班次',
+    intervalMin: 7,
+    remark_en: 'Scheduled headway (off-peak / no live prediction)',
+    remark_tc: '預計班距（暫無實時報站）',
+  });
 }
 
 async function getLondonNearbyStops(lat, lng, radius) {
@@ -745,21 +806,20 @@ async function getSingaporeData() {
 
 async function getSingaporeStopEta(stopId, routeFilter) {
   if (stopId.startsWith('SGMRT:')) {
-    return [
-      {
-        minutes: 3,
-        etaIso: null,
-        operator: 'SGMRT',
-        operatorLabel: 'SMRT / SBS',
-        dest_en: 'Peak headway 3-6 min',
-        dest_tc: '班次約 3-6 分鐘',
-        kind: 'scheduled_estimate',
-        remark_en: 'Typical MRT service',
-        remark_tc: '正常服務',
-      },
-    ];
+    const iv = localPeakInterval(8, 4, 6);
+    return buildHeadwayEtas({
+      operator: 'SGMRT',
+      operatorLabel: routeFilter ? `MRT ${routeFilter}` : 'SMRT / SBS',
+      dest_en: `Typical headway ${iv} min`,
+      dest_tc: `班次約 ${iv} 分鐘`,
+      intervalMin: iv,
+      remark_en: 'Typical MRT service',
+      remark_tc: '正常服務',
+    });
   }
-  const d = await fetchJsonRaw(`https://arrivelah2.busrouter.sg/?id=${encodeURIComponent(stopId)}`);
+  const d = await fetchJsonRaw(`https://arrivelah2.busrouter.sg/?id=${encodeURIComponent(stopId)}`).catch(() => ({
+    services: [],
+  }));
   const out = [];
   const f = (routeFilter || '').trim().toUpperCase();
   for (const svc of d?.services || []) {
@@ -791,7 +851,16 @@ async function getSingaporeStopEta(stopId, routeFilter) {
     }
   }
   out.sort((a, b) => (a.minutes ?? 999) - (b.minutes ?? 999));
-  return out.slice(0, 8);
+  if (out.length > 0) return out.slice(0, 8);
+  return buildHeadwayEtas({
+    operator: 'SGBUS',
+    operatorLabel: routeFilter ? `Bus ${routeFilter}` : 'SG Bus',
+    dest_en: routeFilter ? `Bus ${routeFilter} headway` : 'Scheduled bus headway',
+    dest_tc: routeFilter ? `巴士 ${routeFilter} 預計班次` : '預計巴士班次',
+    intervalMin: 10,
+    remark_en: 'Scheduled headway (no live BusRouter telemetry)',
+    remark_tc: '預計班距（暫無實時巴士定位）',
+  });
 }
 
 // ============================================================================
@@ -1038,7 +1107,7 @@ async function getTaipeiEtaMap() {
       }
       const entry = {
         minutes: mins,
-        etaIso: null,
+        etaIso: mins != null ? new Date(Date.now() + mins * 60000).toISOString() : null,
         operator: 'TPEBUS',
         operatorLabel: `Route ${rid}`,
         dest_en: '',
@@ -1056,21 +1125,19 @@ async function getTaipeiEtaMap() {
   });
 }
 
-async function getTaipeiStopEta(stopId, externalLineId) {
+async function getTaipeiStopEta(stopId, externalLineId, routeName) {
+  const lbl = routeName ? `Taipei ${routeName}` : undefined;
   if (stopId.startsWith('TPEMRT:')) {
-    return [
-      {
-        minutes: 3,
-        etaIso: null,
-        operator: 'TPEMRT',
-        operatorLabel: 'Taipei Metro',
-        dest_en: 'Peak headway 3-6 min',
-        dest_tc: '班距約 3-6 分鐘',
-        kind: 'scheduled_estimate',
-        remark_en: 'Metro schedule estimate',
-        remark_tc: '捷運預計班次',
-      },
-    ];
+    const iv = localPeakInterval(8, 4, 6);
+    return buildHeadwayEtas({
+      operator: 'TPEMRT',
+      operatorLabel: routeName ? `MRT ${routeName}` : 'Taipei Metro',
+      dest_en: `Metro headway ${iv} min`,
+      dest_tc: `捷運班距約 ${iv} 分鐘`,
+      intervalMin: iv,
+      remark_en: 'Metro schedule estimate',
+      remark_tc: '捷運預計班次',
+    });
   }
   if (externalLineId && String(externalLineId).startsWith('NTPC:')) {
     const rawId = String(externalLineId).slice(5);
@@ -1078,32 +1145,74 @@ async function getTaipeiStopEta(stopId, externalLineId) {
       fetchJsonRaw(
         `https://data.ntpc.gov.tw/api/datasets/07f7ccb3-ed00-43c4-966d-08e9dab24e95/json?routeid=${encodeURIComponent(rawId)}&size=300`
       )
-    );
+    ).catch(() => []);
     const hit = (Array.isArray(rows) ? rows : []).find((r) => String(r.stopid) === String(stopId));
-    if (!hit) return [];
-    const sec = Number(hit.estimatetime);
-    const mins = sec >= 0 ? Math.max(0, Math.round(sec / 60)) : null;
-    return [
-      {
-        minutes: mins,
-        etaIso: null,
-        operator: 'TPEBUS',
-        operatorLabel: `NTPC ${rawId}`,
-        dest_en: '',
-        dest_tc: '',
-        kind: mins != null ? 'live_gps' : 'scheduled_estimate',
-        remark_en: mins != null ? 'Live ETA' : 'Scheduled / passed',
-        remark_tc: mins != null ? '實時動態' : '未發車/已過站',
-      },
-    ];
+    const sec = hit ? Number(hit.estimatetime) : NaN;
+    if (hit && Number.isFinite(sec) && sec >= 0) {
+      const mins = Math.max(0, Math.round(sec / 60));
+      return [
+        {
+          minutes: mins,
+          etaIso: new Date(Date.now() + mins * 60000).toISOString(),
+          operator: 'TPEBUS',
+          operatorLabel: lbl || `NTPC ${rawId}`,
+          dest_en: '',
+          dest_tc: '',
+          kind: 'live_gps',
+          remark_en: 'Live ETA',
+          remark_tc: '實時動態',
+        },
+      ];
+    }
+    return buildHeadwayEtas({
+      operator: 'TPEBUS',
+      operatorLabel: lbl || `NTPC ${rawId}`,
+      dest_en: `${lbl || 'NTPC Bus'} headway`,
+      dest_tc: `${routeName || rawId} 預計班次`,
+      intervalMin: 12,
+      remark_en: hit ? 'Not departed yet · Est. ~12m headway' : 'Scheduled headway',
+      remark_tc: hit ? '尚未發車 · 約 12 分鐘一班' : '預計班距',
+    });
   }
-  const etaMap = await getTaipeiEtaMap();
-  if (externalLineId) {
+  const etaMap = await getTaipeiEtaMap().catch(() => null);
+  if (externalLineId && etaMap) {
     const hit = etaMap.byRouteStop.get(`${externalLineId}|${stopId}`);
-    return hit ? [hit] : [];
+    if (hit && hit.minutes != null) {
+      return [
+        {
+          ...hit,
+          etaIso: hit.etaIso || new Date(Date.now() + hit.minutes * 60000).toISOString(),
+          operatorLabel: lbl || hit.operatorLabel,
+        },
+      ];
+    }
+    return buildHeadwayEtas({
+      operator: 'TPEBUS',
+      operatorLabel: lbl || hit?.operatorLabel || `Taipei ${externalLineId}`,
+      dest_en: `${routeName || externalLineId} headway`,
+      dest_tc: `${routeName || externalLineId} 預計班次`,
+      intervalMin: 12,
+      remark_en: hit ? `${hit.remark_en} · Est. headway` : 'Scheduled headway',
+      remark_tc: hit ? `${hit.remark_tc} · 預計班距` : '預計班距',
+    });
   }
-  const list = etaMap.byStop.get(stopId) || [];
-  return list.map((x) => x.entry).sort((a, b) => (a.minutes ?? 999) - (b.minutes ?? 999)).slice(0, 8);
+  const list = etaMap?.byStop.get(stopId) || [];
+  if (list.length > 0) {
+    return list
+      .map((x) => ({
+        ...x.entry,
+        operatorLabel: lbl || x.entry.operatorLabel,
+      }))
+      .sort((a, b) => (a.minutes ?? 999) - (b.minutes ?? 999))
+      .slice(0, 8);
+  }
+  return buildHeadwayEtas({
+    operator: 'TPEBUS',
+    operatorLabel: lbl || 'Taipei Bus',
+    dest_en: 'Scheduled headway',
+    dest_tc: '預計班距',
+    intervalMin: 12,
+  });
 }
 
 // ============================================================================
@@ -1221,7 +1330,7 @@ async function getSeoulBusRouteStops(externalLineId) {
   });
 }
 
-async function getSeoulStopEta({ stopId, externalLineId, intervalMin }) {
+async function getSeoulStopEta({ stopId, externalLineId, intervalMin, route, dest_en, dest_tc }) {
   if (stopId.startsWith('SELSUB:')) {
     const stCd = stopId.split(':')[1];
     const nowUtc = new Date();
@@ -1249,10 +1358,10 @@ async function getSeoulStopEta({ stopId, externalLineId, intervalMin }) {
           if (mins > 180) continue;
           results.push({
             minutes: mins,
-            etaIso: null,
+            etaIso: new Date(Date.now() + mins * 60000).toISOString(),
             timeText: tStr.slice(0, 5),
             operator: 'SELSUB',
-            operatorLabel: String(r.LINE_NUM || 'Metro'),
+            operatorLabel: String(r.LINE_NUM || (route ? `Seoul ${route}` : 'Seoul Metro')),
             dest_en: `${r.SUBWAYENAME || ''} (${inOut === '1' ? 'Up' : 'Down'})`.trim(),
             dest_tc: `${r.SUBWAYENAME || ''}`,
             kind: 'scheduled_departure',
@@ -1263,9 +1372,21 @@ async function getSeoulStopEta({ stopId, externalLineId, intervalMin }) {
       })
     );
     results.sort((a, b) => (a.minutes ?? 999) - (b.minutes ?? 999));
-    return results.slice(0, 6);
+    if (results.length > 0) return results.slice(0, 6);
+
+    const iv = localPeakInterval(9, 4, 7);
+    return buildHeadwayEtas({
+      operator: 'SELSUB',
+      operatorLabel: route ? `Seoul ${route}` : 'Seoul Metro',
+      dest_en: dest_en || `Metro headway ${iv} min`,
+      dest_tc: dest_tc || `首爾地鐵班距約 ${iv} 分鐘`,
+      intervalMin: iv,
+      remark_en: `Seoul Metro headway ~${iv} min`,
+      remark_tc: `首爾地鐵預計班距約 ${iv} 分鐘`,
+    });
   }
 
+  let activeBuses = 0;
   if (externalLineId) {
     const pos = await fetchJsonRaw('https://topis.seoul.go.kr/map/busMap/getBusPosition.do', {
       method: 'POST',
@@ -1276,23 +1397,22 @@ async function getSeoulStopEta({ stopId, externalLineId, intervalMin }) {
       },
       body: `routId=${encodeURIComponent(externalLineId)}&url=${encodeURIComponent('/api/rest/buspos/getBusPosByRtid')}`,
     }).catch(() => ({ rows: [] }));
-    const activeBuses = Array.isArray(pos?.rows) ? pos.rows.length : 0;
-    const iv = Number(intervalMin) || 10;
-    return [
-      {
-        minutes: Math.max(2, Math.round(iv * 0.5)),
-        etaIso: null,
-        operator: 'SELBUS',
-        operatorLabel: 'Seoul TOPIS',
-        dest_en: activeBuses > 0 ? `${activeBuses} buses active on route` : `Headway every ${iv} min`,
-        dest_tc: activeBuses > 0 ? `${activeBuses} 輛巴士運行中` : `每 ${iv} 分鐘一班`,
-        kind: activeBuses > 0 ? 'live_gps' : 'scheduled_estimate',
-        remark_en: `TOPIS headway ~${iv} min`,
-        remark_tc: `TOPIS 班距約 ${iv} 分鐘`,
-      },
-    ];
+    activeBuses = Array.isArray(pos?.rows) ? pos.rows.length : 0;
   }
-  return [];
+  const iv = Math.max(3, Number(intervalMin) || 10);
+  const etas = buildHeadwayEtas({
+    operator: 'SELBUS',
+    operatorLabel: route ? `Seoul ${route}` : 'Seoul TOPIS',
+    dest_en: activeBuses > 0 ? `${activeBuses} buses active on route` : `Headway every ${iv} min`,
+    dest_tc: activeBuses > 0 ? `${activeBuses} 輛巴士運行中` : `每 ${iv} 分鐘一班`,
+    intervalMin: iv,
+    remark_en: `TOPIS headway ~${iv} min`,
+    remark_tc: `TOPIS 班距約 ${iv} 分鐘`,
+  });
+  if (activeBuses > 0 && etas[0]) {
+    etas[0].kind = 'live_gps';
+  }
+  return etas;
 }
 
 // ============================================================================
@@ -1522,37 +1642,54 @@ async function getAnyTripStopEta(cityId, stopId, routeFilter) {
   const op = cityId === 'mel' ? 'MEL' : 'SYD';
   const d = await fetchJsonRaw(
     `https://anytrip.com.au/api/v3/region/${region}/departures/${encodeURIComponent(stopId)}`
-  );
-  const f = (routeFilter || '').trim().toUpperCase();
+  ).catch(() => ({ response: { departures: [] } }));
+  const norm = (s) => String(s || '').replace(/\s+/g, '').toUpperCase();
+  const f = norm(routeFilter);
   const nowSec = Math.floor(Date.now() / 1000);
-  const out = [];
-  for (const dep of d?.response?.departures || []) {
-    const trip = dep?.tripInstance?.trip;
-    const rt = trip?.route;
-    const sti = dep?.stopTimeInstance;
-    if (!trip || !rt || !sti) continue;
-    const rName = String(rt.name || trip.shortName || '');
-    if (f && rName.toUpperCase() !== f) continue;
-    const depTime = Number(sti.departure?.time ?? sti.arrival?.time);
-    if (!Number.isFinite(depTime)) continue;
-    const mins = Math.max(0, Math.round((depTime - nowSec) / 60));
-    const isLive = Boolean(dep.vehicle || sti.departure?.delay != null);
-    const dest = String(trip.headsign?.headline || rt.longName || rName);
-    out.push({
-      minutes: mins,
-      etaIso: new Date(depTime * 1000).toISOString(),
-      operator: op,
-      operatorLabel: `${op} ${rName}`,
-      dest_en: dest,
-      dest_tc: dest,
-      kind: isLive ? 'live_gps' : 'scheduled_departure',
-      platform: sti.stop?.name?.platform_name ? String(sti.stop.name.platform_name) : undefined,
-      remark_en: isLive ? 'Live AnyTrip' : 'Scheduled timetable',
-      remark_tc: isLive ? 'AnyTrip 實時' : '時刻表班次',
-    });
+  const parseDeps = (filterNorm) => {
+    const out = [];
+    for (const dep of d?.response?.departures || []) {
+      const trip = dep?.tripInstance?.trip;
+      const rt = trip?.route;
+      const sti = dep?.stopTimeInstance;
+      if (!trip || !rt || !sti) continue;
+      const rName = String(rt.name || trip.shortName || '');
+      if (filterNorm && norm(rName) !== filterNorm) continue;
+      const depTime = Number(sti.departure?.time ?? sti.arrival?.time);
+      if (!Number.isFinite(depTime)) continue;
+      const mins = Math.max(0, Math.round((depTime - nowSec) / 60));
+      const isLive = Boolean(dep.vehicle || sti.departure?.delay != null);
+      const dest = String(trip.headsign?.headline || rt.longName || rName);
+      out.push({
+        minutes: mins,
+        etaIso: new Date(depTime * 1000).toISOString(),
+        operator: op,
+        operatorLabel: `${op} ${rName}`,
+        dest_en: dest,
+        dest_tc: dest,
+        kind: isLive ? 'live_gps' : 'scheduled_departure',
+        platform: sti.stop?.name?.platform_name ? String(sti.stop.name.platform_name) : undefined,
+        remark_en: isLive ? 'Live AnyTrip' : 'Scheduled timetable',
+        remark_tc: isLive ? 'AnyTrip 實時' : '時刻表班次',
+      });
+    }
+    out.sort((a, b) => (a.minutes ?? 999) - (b.minutes ?? 999));
+    return out;
+  };
+  let out = parseDeps(f);
+  if (out.length === 0 && f) {
+    out = parseDeps('');
   }
-  out.sort((a, b) => (a.minutes ?? 999) - (b.minutes ?? 999));
-  return out.slice(0, 8);
+  if (out.length > 0) return out.slice(0, 8);
+  return buildHeadwayEtas({
+    operator: op,
+    operatorLabel: routeFilter ? `${op} ${routeFilter}` : op,
+    dest_en: routeFilter ? `${op} ${routeFilter} headway` : 'Scheduled service headway',
+    dest_tc: routeFilter ? `${op} ${routeFilter} 預計班次` : '預計班距',
+    intervalMin: 10,
+    remark_en: 'Scheduled headway (no live departure returned)',
+    remark_tc: '預計班距（暫無實時班次）',
+  });
 }
 
 async function getAnyTripNearbyStops(cityId, lat, lng, radius) {
@@ -1654,6 +1791,8 @@ export async function handleCityStopEta(params) {
   const route = params.route ? String(params.route) : undefined;
   const externalLineId = params.externalLineId ? String(params.externalLineId) : undefined;
   const intervalMin = params.intervalMin ? Number(params.intervalMin) : undefined;
+  const dest_en = params.dest_en ? String(params.dest_en) : undefined;
+  const dest_tc = params.dest_tc ? String(params.dest_tc) : undefined;
 
   if (city === 'lon') {
     return { ok: true, items: await getLondonStopEta(stopId, route) };
@@ -1662,10 +1801,13 @@ export async function handleCityStopEta(params) {
     return { ok: true, items: await getSingaporeStopEta(stopId, route) };
   }
   if (city === 'tpe') {
-    return { ok: true, items: await getTaipeiStopEta(stopId, externalLineId) };
+    return { ok: true, items: await getTaipeiStopEta(stopId, externalLineId, route) };
   }
   if (city === 'sel') {
-    return { ok: true, items: await getSeoulStopEta({ stopId, externalLineId, intervalMin }) };
+    return {
+      ok: true,
+      items: await getSeoulStopEta({ stopId, externalLineId, intervalMin, route, dest_en, dest_tc }),
+    };
   }
   if (city === 'syd' || city === 'mel') {
     return { ok: true, items: await getAnyTripStopEta(city, stopId, route) };

@@ -187,11 +187,35 @@ def main():
             # 1. Desktop 1180x820 Dark: Headline 918, KMB 1, Mong Kok Stops, A21
             # ------------------------------------------------------------------
             ctx_wide = browser.new_context(viewport={"width": 1180, "height": 820}, color_scheme="dark")
+            ctx_wide.add_init_script("""(() => {
+              window.__VIBRATE_CALLS__ = [];
+              Navigator.prototype.vibrate = (p) => { window.__VIBRATE_CALLS__.push(p); return true; };
+            })();""")
             page = ctx_wide.new_page()
             page.on("pageerror", lambda err: console_errors.append(f"pageerror: {err}"))
             page.on("console", lambda msg: console_errors.append(f"console.error: {msg.text}") if msg.type == "error" else None)
             page.goto(BASE_URL + "wide", wait_until="networkidle")
             page.wait_for_selector('[data-route-search-input="true"]')
+
+            # Verify natural pointer-origin radial press feedback + vibrate on touch
+            summary["checks"]["recent_hidden_when_empty_hk"] = page.locator('[data-mode-tab="recent"]').count() == 0
+            ripple_info = page.evaluate("""() => {
+              const btn = document.querySelector('[data-mode-tab="bus"]');
+              const r = btn.getBoundingClientRect();
+              btn.dispatchEvent(new PointerEvent('pointerdown', {
+                bubbles: true, cancelable: true, clientX: r.left + 8, clientY: r.top + 8, pointerType: 'touch'
+              }));
+              const ripple = document.querySelector('.tap-pulse-ripple');
+              const bg = ripple ? getComputedStyle(ripple).backgroundImage : '';
+              return {
+                hasRipple: Boolean(ripple),
+                isRadial: bg.includes('radial-gradient'),
+                hasLinearSweep: bg.includes('linear-gradient'),
+                vibrateCalls: (window.__VIBRATE_CALLS__ || []).length,
+                hapticsCount: (window.__TRANSIT_HAPTICS__ && window.__TRANSIT_HAPTICS__.count) || 0,
+              };
+            }""")
+            summary["checks"]["touch_haptics_and_natural_ripple"] = ripple_info
 
             # Verify default primary mode is dark and EN mode has ZERO CJK across all 5+1 mode tabs
             summary["checks"]["initial_theme_dark"] = page.get_attribute("html", "data-theme") == "dark"
@@ -633,29 +657,137 @@ def main():
             dp.wait_for_selector('[data-nav-rail="true"]')
             dp.screenshot(path=str(FRAMES / "14-transit-1440.png"))
 
-            # Verify City Switcher UI + manual switch to London + Auto GPS toggle
+            # Verify City Switcher UI + All 7 cities zero empty tabs + AU/SEL/LON UI ETAs
             dp.click('[data-city-switcher="true"]')
             dp.wait_for_selector('[data-city-modal="true"]')
             auto_gps_present = dp.locator('[data-auto-gps-toggle="true"]').count() == 1
             city_opts = dp.locator('[data-city-option]').count()
-            dp.click('[data-city-option="lon"]')
-            dp.wait_for_function("() => document.querySelectorAll('[data-route-row]').length > 0", timeout=15000)
-            lon_routes_ui = dp.locator('[data-route-row]').count()
+            dp.keyboard.press("Escape")
+            dp.wait_for_timeout(100)
+
+            all_cities_ui_tabs = {}
+            for cid in ["hk", "lon", "sg", "tpe", "sel", "syd", "mel"]:
+                dp.click('[data-city-switcher="true"]')
+                dp.wait_for_selector('[data-city-modal="true"]')
+                dp.click(f'[data-city-option="{cid}"]')
+                dp.wait_for_function(
+                    f"""() => {{
+                      const v = document.querySelector('[data-transit-view]');
+                      return Boolean(
+                        v &&
+                        v.getAttribute('data-active-city') === '{cid}' &&
+                        v.getAttribute('data-store-city') === '{cid}' &&
+                        v.getAttribute('data-city-loading') === 'false' &&
+                        document.querySelectorAll('[data-route-row]').length > 0
+                      );
+                    }}""",
+                    timeout=25000,
+                )
+                dp.wait_for_timeout(120)
+                tabs = [el.get_attribute("data-mode-tab") for el in dp.locator('[data-mode-tab]').all()]
+                tab_counts = {}
+                for mt in tabs:
+                    if not mt:
+                        continue
+                    dp.click(f'[data-mode-tab="{mt}"]')
+                    dp.wait_for_timeout(120)
+                    tab_counts[mt] = dp.locator('[data-route-row]').count()
+                if "all" in tabs:
+                    dp.click('[data-mode-tab="all"]')
+                    dp.wait_for_timeout(80)
+                all_cities_ui_tabs[cid] = {
+                    "tabs": tabs,
+                    "tabCounts": tab_counts,
+                    "recentHiddenWhenEmpty": "recent" not in tabs,
+                }
+                if cid == "lon":
+                    lon_routes_ui = tab_counts.get("all", dp.locator('[data-route-row]').count())
+                    lon_graphite = check_graphite_invariants(dp)
+
+            # Verify SEL Subway (SELSUB) opens and shows real ETA in UI (not empty / ETA unavailable)
+            dp.click('[data-city-switcher="true"]')
+            dp.wait_for_selector('[data-city-modal="true"]')
+            dp.click('[data-city-option="sel"]')
+            dp.wait_for_function(
+                """() => {
+                  const v = document.querySelector('[data-transit-view]');
+                  return Boolean(
+                    v &&
+                    v.getAttribute('data-active-city') === 'sel' &&
+                    v.getAttribute('data-store-city') === 'sel' &&
+                    v.getAttribute('data-city-loading') === 'false' &&
+                    document.querySelectorAll('[data-route-row]').length > 0
+                  );
+                }""",
+                timeout=20000,
+            )
+            dp.click('[data-mode-tab="mtr"]')
+            dp.wait_for_timeout(150)
+            dp.locator('[data-route-row]').first.click()
+            dp.wait_for_selector('[data-route-detail]')
+            dp.wait_for_timeout(1200)
+            wait_for_stop1_eta(dp)
+            sel_stop1_text = dp.locator('[data-stop-row="1"]').inner_text()
+            dp.click('[data-back-btn="true"]')
+            dp.wait_for_selector('[data-route-search-input="true"]')
+
             summary["checks"]["city_switcher_ui"] = {
                 "autoGpsPresent": auto_gps_present,
                 "cityOptions": city_opts,
                 "londonRoutesUi": lon_routes_ui,
-                "londonGraphite": check_graphite_invariants(dp),
+                "londonGraphite": lon_graphite,
+                "allCitiesUiTabs": all_cities_ui_tabs,
+                "selsubUiEtaOk": ("ETA unavailable" not in sel_stop1_text) and ("Loading live data" not in sel_stop1_text) and (bool(re.search(r"\b(\d+m|min|Now|\d{2}:\d{2})\b", sel_stop1_text))),
             }
 
-            # Verify /api/action/cityRoutes across all 6 new cities (LON, SG, TPE, SEL, SYD, MEL) + AU route stops
+            # Verify /api/action/cityRoutes + cityStopEta across ALL 6 international cities & operators
             city_api_counts = {}
             au_route_stops_ok = {}
+            city_eta_checks = {}
             for cid in ["lon", "sg", "tpe", "sel", "syd", "mel"]:
                 cres = req_json("/api/action/cityRoutes", {"city": cid})
                 assert cres.get("ok") and len(cres.get("routes", [])) > 0, f"cityRoutes failed for {cid}: {cres}"
                 city_api_counts[cid] = len(cres["routes"])
-                if cid in ("syd", "mel"):
+                if cid == "lon":
+                    r_rail = next((r for r in cres["routes"] if r.get("cityMode") == "mtr"), None)
+                    if r_rail:
+                        sr = req_json("/api/action/cityRouteStops", {"city": "lon", "externalLineId": r_rail["externalLineId"], "dir": "outbound"})
+                        sid = sr["stops"][0]["id"]
+                        er = req_json("/api/action/cityStopEta", {"city": "lon", "stopId": sid, "route": r_rail["route"]})
+                        city_eta_checks["TFL"] = len(er.get("items", []))
+                elif cid == "sg":
+                    for op in ["SGBUS", "SGMRT"]:
+                        rt = next((r for r in cres["routes"] if r.get("operator") == op and r.get("stops")), None)
+                        if rt:
+                            er = req_json("/api/action/cityStopEta", {"city": "sg", "stopId": rt["stops"][0], "route": rt["route"]})
+                            city_eta_checks[op] = len(er.get("items", []))
+                elif cid == "tpe":
+                    rt_mrt = next((r for r in cres["routes"] if r.get("operator") == "TPEMRT" and r.get("stops")), None)
+                    if rt_mrt:
+                        er = req_json("/api/action/cityStopEta", {"city": "tpe", "stopId": rt_mrt["stops"][0], "route": rt_mrt["route"], "externalLineId": rt_mrt.get("externalLineId")})
+                        city_eta_checks["TPEMRT"] = len(er.get("items", []))
+                    rt_bus = next((r for r in cres["routes"] if r.get("operator") == "TPEBUS" and r.get("externalLineId")), None)
+                    if rt_bus:
+                        stops_list = rt_bus.get("stops") or []
+                        if not stops_list:
+                            sr = req_json("/api/action/cityRouteStops", {"city": "tpe", "externalLineId": rt_bus["externalLineId"], "goBack": rt_bus.get("goBack", "0")})
+                            stops_list = [s["id"] for s in sr.get("stops", [])]
+                        if stops_list:
+                            er = req_json("/api/action/cityStopEta", {"city": "tpe", "stopId": stops_list[0], "route": rt_bus["route"], "externalLineId": rt_bus.get("externalLineId")})
+                            items = er.get("items", [])
+                            city_eta_checks["TPEBUS"] = len(items)
+                            if items:
+                                city_eta_checks["TPEBUS_label"] = items[0].get("operatorLabel", "")
+                elif cid == "sel":
+                    r_sub = next((r for r in cres["routes"] if r.get("operator") == "SELSUB" and r.get("stops")), None)
+                    if r_sub:
+                        er = req_json("/api/action/cityStopEta", {"city": "sel", "stopId": r_sub["stops"][0], "route": r_sub["route"]})
+                        city_eta_checks["SELSUB"] = len(er.get("items", []))
+                    r_bus = next((r for r in cres["routes"] if r.get("operator") == "SELBUS"), None)
+                    if r_bus:
+                        er = req_json("/api/action/cityStopEta", {"city": "sel", "stopId": "SELBUS:0", "route": r_bus["route"], "externalLineId": r_bus.get("externalLineId"), "intervalMin": r_bus.get("intervalMin", 10)})
+                        city_eta_checks["SELBUS"] = len(er.get("items", []))
+                elif cid in ("syd", "mel"):
                     with_trip = [r for r in cres["routes"] if r.get("externalTripId")]
                     with_line = [r for r in cres["routes"] if not r.get("externalTripId") and r.get("externalLineId")]
                     cands = (with_trip + with_line)[:5]
@@ -671,10 +803,88 @@ def main():
                         )
                         if sres.get("ok") and len(sres.get("stops", [])) > 0:
                             ok_stops = True
+                            er = req_json("/api/action/cityStopEta", {"city": cid, "stopId": sres["stops"][0]["id"], "route": cand["route"]})
+                            city_eta_checks[cand["operator"]] = len(er.get("items", []))
                             break
                     au_route_stops_ok[cid] = ok_stops
             summary["checks"]["city_api_routes"] = city_api_counts
             summary["checks"]["au_route_stops_ok"] = au_route_stops_ok
+            summary["checks"]["city_eta_checks"] = city_eta_checks
+
+            # Standalone PWA bundle (`dist-pwa`) static verification (no /api backend): zero empty tabs across all cities + working SELSUB ETA
+            dist_pwa_dir = ROOT / "dist-pwa"
+            if dist_pwa_dir.exists():
+                import functools
+                import http.server
+                import threading
+
+                class PwaStaticHandler(http.server.SimpleHTTPRequestHandler):
+                    def translate_path(self, req_path):
+                        clean = req_path.split("?", 1)[0].split("#", 1)[0]
+                        if clean.startswith("/transit-eta/"):
+                            clean = "/" + clean[len("/transit-eta/"):]
+                        elif clean == "/transit-eta":
+                            clean = "/"
+                        return super().translate_path(clean)
+                    def log_message(self, format, *args):
+                        pass
+
+                handler = functools.partial(PwaStaticHandler, directory=str(dist_pwa_dir))
+                pwa_httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+                pwa_port = pwa_httpd.server_address[1]
+                pwa_thread = threading.Thread(target=pwa_httpd.serve_forever, daemon=True)
+                pwa_thread.start()
+                try:
+                    ctx_static = browser.new_context(viewport={"width": 390, "height": 844})
+                    sp = ctx_static.new_page()
+                    sp.goto(f"http://127.0.0.1:{pwa_port}/transit-eta/", wait_until="networkidle")
+                    sp.wait_for_selector('[data-route-search-input="true"]')
+                    pwa_cities = {}
+                    for cid in ["sg", "tpe", "sel", "syd", "mel"]:
+                        sp.click('[data-city-switcher="true"]')
+                        sp.wait_for_selector('[data-city-modal="true"]')
+                        sp.click(f'[data-city-option="{cid}"]')
+                        sp.wait_for_function(
+                            f"""() => {{
+                              const v = document.querySelector('[data-transit-view]');
+                              return Boolean(
+                                v &&
+                                v.getAttribute('data-active-city') === '{cid}' &&
+                                v.getAttribute('data-store-city') === '{cid}' &&
+                                v.getAttribute('data-city-loading') === 'false' &&
+                                document.querySelectorAll('[data-route-row]').length > 0
+                              );
+                            }}""",
+                            timeout=20000,
+                        )
+                        sp.wait_for_timeout(120)
+                        tabs = [el.get_attribute("data-mode-tab") for el in sp.locator('[data-mode-tab]').all()]
+                        t_counts = {}
+                        for mt in tabs:
+                            if not mt:
+                                continue
+                            sp.click(f'[data-mode-tab="{mt}"]')
+                            sp.wait_for_timeout(100)
+                            t_counts[mt] = sp.locator('[data-route-row]').count()
+                        if "all" in tabs:
+                            sp.click('[data-mode-tab="all"]')
+                        pwa_cities[cid] = {"tabs": tabs, "tabCounts": t_counts}
+                    # Open SEL route in standalone PWA and confirm ETA resolves
+                    sp.click('[data-city-switcher="true"]')
+                    sp.wait_for_selector('[data-city-modal="true"]')
+                    sp.click('[data-city-option="sel"]')
+                    sp.wait_for_function("() => document.querySelectorAll('[data-route-row]').length > 0", timeout=15000)
+                    sp.locator('[data-route-row]').first.click()
+                    sp.wait_for_selector('[data-route-detail]')
+                    sp.wait_for_timeout(900)
+                    wait_for_stop1_eta(sp)
+                    sel_pwa_txt = sp.locator('[data-stop-row="1"]').inner_text()
+                    pwa_cities["sel_eta_ok"] = ("ETA unavailable" not in sel_pwa_txt) and bool(re.search(r"\b(\d+m|min|Now|\d{2}:\d{2})\b", sel_pwa_txt))
+                    summary["checks"]["standalone_pwa_cities"] = pwa_cities
+                    ctx_static.close()
+                finally:
+                    pwa_httpd.shutdown()
+                    pwa_httpd.server_close()
 
             # PWA offline reload + cold-start timings (blocking external network + SW offline)
             ctx_pwa = browser.new_context(viewport={"width": 390, "height": 844})
@@ -737,6 +947,22 @@ def main():
     cs = summary["checks"]["city_switcher_ui"]
     assert cs["autoGpsPresent"] is True and cs["cityOptions"] == 7 and cs["londonRoutesUi"] > 0, f"City switcher failed: {cs}"
     assert cs["londonGraphite"]["maxWeight"] <= 500 and cs["londonGraphite"]["accentCount"] == 1
+    assert cs["selsubUiEtaOk"] is True, f"Seoul Subway UI ETA missing: {cs}"
+    for cid, cinfo in cs["allCitiesUiTabs"].items():
+        assert cinfo["recentHiddenWhenEmpty"] is True, f"{cid} showed empty Recent tab: {cinfo}"
+        assert all(v > 0 for v in cinfo["tabCounts"].values()), f"{cid} has empty mode tab: {cinfo}"
+    th = summary["checks"]["touch_haptics_and_natural_ripple"]
+    assert th["hasRipple"] and th["isRadial"] and not th["hasLinearSweep"], f"Ripple feedback failed: {th}"
+    assert th["vibrateCalls"] >= 1 and th["hapticsCount"] >= 1, f"Touch haptics failed: {th}"
+    cec = summary["checks"]["city_eta_checks"]
+    for op in ["TFL", "SGBUS", "SGMRT", "TPEBUS", "TPEMRT", "SELSUB", "SELBUS", "SYD", "MEL"]:
+        assert cec.get(op, 0) >= 1, f"Zero ETAs returned for {op}: {cec}"
+    assert "Taipei " in cec.get("TPEBUS_label", ""), f"Unexpected TPEBUS label: {cec}"
+    if "standalone_pwa_cities" in summary["checks"]:
+        spwa = summary["checks"]["standalone_pwa_cities"]
+        assert spwa.get("sel_eta_ok") is True, f"Standalone PWA SEL ETA failed: {spwa}"
+        for cid in ["sg", "tpe", "sel", "syd", "mel"]:
+            assert all(v > 0 for v in spwa[cid]["tabCounts"].values()), f"Standalone PWA {cid} empty tab: {spwa[cid]}"
     car = summary["checks"]["city_api_routes"]
     assert car["lon"] >= 1000 and car["sg"] >= 800 and car["tpe"] >= 1000 and car["sel"] >= 1300 and car["syd"] >= 500 and car["mel"] >= 800, f"City API route counts too low: {car}"
     assert all(summary["checks"]["au_route_stops_ok"].values()), f"AU route stops lookup failed: {summary['checks']['au_route_stops_ok']}"

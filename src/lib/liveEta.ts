@@ -468,63 +468,289 @@ export async function fetchMtrBusRouteEta(route: TransitRoute, stopId: string): 
   return getScheduledBusDepartures(route);
 }
 
+function localPeakInterval(utcOffsetHours: number, peakMin = 4, offPeakMin = 6): number {
+  const d = new Date(Date.now() + utcOffsetHours * 3600 * 1000);
+  const h = d.getUTCHours();
+  return h >= 7 && h <= 21 ? peakMin : offPeakMin;
+}
+
+function buildClientHeadwayEtas(opts: {
+  operator: OperatorCode;
+  operatorLabel: string;
+  dest_en?: string;
+  dest_tc?: string;
+  intervalMin?: number;
+  count?: number;
+  remark_en?: string;
+  remark_tc?: string;
+}): EtaEntry[] {
+  const iv = Math.max(2, Math.min(30, Math.round(Number(opts.intervalMin) || 8)));
+  const nowMs = Date.now();
+  const minInHr = Math.floor(nowMs / 60000) % 60;
+  const firstOffset = Math.max(1, iv - (minInHr % iv));
+  const count = opts.count ?? 3;
+  const items: EtaEntry[] = [];
+  for (let i = 0; i < count; i++) {
+    const mins = firstOffset + i * iv;
+    items.push({
+      minutes: mins,
+      etaIso: new Date(nowMs + mins * 60000).toISOString(),
+      operator: opts.operator,
+      operatorLabel: opts.operatorLabel,
+      dest_en: opts.dest_en || `Every ${iv} min`,
+      dest_tc: opts.dest_tc || `約 ${iv} 分鐘一班`,
+      kind: 'scheduled_estimate',
+      remark_en: opts.remark_en || 'Scheduled headway',
+      remark_tc: opts.remark_tc || '預計班距',
+    });
+  }
+  return items;
+}
+
 async function fetchCityStopEtaBackend(params: Record<string, unknown>): Promise<EtaEntry[]> {
+  const city = String(params.city || '');
+  const stopId = String(params.stopId || '');
+  const route = params.route ? String(params.route) : '';
+  const opParam = (params.operator as OperatorCode | undefined) || undefined;
+  const destEn = params.dest_en ? String(params.dest_en) : '';
+  const destTc = params.dest_tc ? String(params.dest_tc) : destEn;
+
   if (isStandaloneEdition()) {
-    if (params.city === 'lon' && params.stopId) {
-      const rows = await fetchExternalJson<Record<string, unknown>[]>(
-        `https://api.tfl.gov.uk/StopPoint/${encodeURIComponent(String(params.stopId))}/Arrivals`
-      ).catch(() => []);
-      const f = String(params.route || '').toLowerCase();
-      return rows
-        .filter((r) => !f || String(r.lineName || '').toLowerCase() === f || String(r.lineId || '').toLowerCase() === f)
-        .map((r) => ({
-          minutes: Math.max(0, Math.round(Number(r.timeToStation || 0) / 60)),
-          etaIso: (r.expectedArrival as string) || null,
-          operator: 'TFL' as OperatorCode,
-          operatorLabel: `TfL ${r.lineName || ''}`,
-          dest_en: String(r.destinationName || r.towards || ''),
-          dest_tc: String(r.destinationName || r.towards || ''),
-          kind: 'live_gps' as EtaKind,
-          platform: r.platformName ? String(r.platformName) : undefined,
-        }))
-        .sort((a, b) => (a.minutes ?? 999) - (b.minutes ?? 999))
-        .slice(0, 6);
+    if (city === 'lon') {
+      if (stopId && !stopId.startsWith('TFL:SYN:')) {
+        const rows = await fetchExternalJson<Record<string, unknown>[]>(
+          `https://api.tfl.gov.uk/StopPoint/${encodeURIComponent(stopId)}/Arrivals`
+        ).catch(() => []);
+        const f = route.toLowerCase();
+        const parseRows = (filterStr: string) =>
+          rows
+            .filter(
+              (r) =>
+                !filterStr ||
+                String(r.lineName || '').toLowerCase() === filterStr ||
+                String(r.lineId || '').toLowerCase() === filterStr
+            )
+            .map((r) => {
+              const sec = Number(r.timeToStation || 0);
+              const mins = Math.max(0, Math.round(sec / 60));
+              return {
+                minutes: mins,
+                etaIso: (r.expectedArrival as string) || new Date(Date.now() + mins * 60000).toISOString(),
+                operator: 'TFL' as OperatorCode,
+                operatorLabel: `TfL ${r.lineName || ''}`,
+                dest_en: String(r.destinationName || r.towards || ''),
+                dest_tc: String(r.destinationName || r.towards || ''),
+                kind: 'live_gps' as EtaKind,
+                platform: r.platformName ? String(r.platformName) : undefined,
+              };
+            })
+            .sort((a, b) => (a.minutes ?? 999) - (b.minutes ?? 999));
+        let out = parseRows(f);
+        if (out.length === 0 && f) out = parseRows('');
+        if (out.length > 0) return out.slice(0, 6);
+      }
+      return buildClientHeadwayEtas({
+        operator: 'TFL',
+        operatorLabel: route ? `TfL ${route}` : 'TfL',
+        dest_en: destEn || (route ? `TfL ${route} headway` : 'TfL regular service'),
+        dest_tc: destTc || (route ? `TfL ${route} 預計班次` : 'TfL 正常班次'),
+        intervalMin: 7,
+      });
     }
-    if (params.city === 'sg' && params.stopId) {
-      const d = await fetchExternalJson<{ services?: Record<string, unknown>[] }>(
-        `https://arrivelah2.busrouter.sg/?id=${encodeURIComponent(String(params.stopId))}`
-      ).catch(() => ({ services: [] }));
-      const f = String(params.route || '').toUpperCase();
-      const out: EtaEntry[] = [];
-      for (const svc of d.services || []) {
-        const no = String(svc.no || '').toUpperCase();
-        if (f && no !== f) continue;
-        for (const k of ['next', 'next2', 'next3']) {
-          const item = svc[k] as Record<string, unknown> | null;
-          if (!item?.time) continue;
+
+    if (city === 'sg') {
+      if (stopId.startsWith('SGMRT:') || opParam === 'SGMRT') {
+        const iv = localPeakInterval(8, 4, 6);
+        return buildClientHeadwayEtas({
+          operator: 'SGMRT',
+          operatorLabel: route ? `MRT ${route}` : 'SMRT / SBS',
+          dest_en: destEn || `Typical headway ${iv} min`,
+          dest_tc: destTc || `班次約 ${iv} 分鐘`,
+          intervalMin: iv,
+          remark_en: 'Typical MRT service',
+          remark_tc: '正常服務',
+        });
+      }
+      if (stopId && !stopId.startsWith('SGBUS:SYN:')) {
+        const d = await fetchExternalJson<{ services?: Record<string, unknown>[] }>(
+          `https://arrivelah2.busrouter.sg/?id=${encodeURIComponent(stopId)}`
+        ).catch(() => ({ services: [] }));
+        const f = route.toUpperCase();
+        const out: EtaEntry[] = [];
+        for (const svc of d.services || []) {
+          const no = String(svc.no || '').toUpperCase();
+          if (f && no !== f) continue;
+          for (const k of ['next', 'next2', 'next3']) {
+            const item = svc[k] as Record<string, unknown> | null;
+            if (!item?.time) continue;
+            out.push({
+              minutes: Math.max(0, Math.round(Number(item.duration_ms || 0) / 60000)),
+              etaIso: String(item.time),
+              operator: 'SGBUS',
+              operatorLabel: `Bus ${no}`,
+              dest_en: no,
+              dest_tc: no,
+              kind: 'live_gps',
+            });
+          }
+        }
+        if (out.length > 0) return out.sort((a, b) => (a.minutes ?? 999) - (b.minutes ?? 999)).slice(0, 6);
+      }
+      return buildClientHeadwayEtas({
+        operator: 'SGBUS',
+        operatorLabel: route ? `Bus ${route}` : 'SG Bus',
+        dest_en: destEn || `Bus ${route || ''} headway`,
+        dest_tc: destTc || `巴士 ${route || ''} 預計班次`,
+        intervalMin: 10,
+      });
+    }
+
+    if (city === 'syd' || city === 'mel') {
+      const op: OperatorCode = city === 'mel' ? 'MEL' : 'SYD';
+      const region = city === 'mel' ? 'au3' : 'au2';
+      if (stopId && !stopId.includes(':SYN:') && isCapacitorNative()) {
+        const d = await fetchExternalJson<{ response?: { departures?: Record<string, unknown>[] } }>(
+          `https://anytrip.com.au/api/v3/region/${region}/departures/${encodeURIComponent(stopId)}`
+        ).catch(() => ({ response: { departures: [] } }));
+        const norm = (s: string) => s.replace(/\s+/g, '').toUpperCase();
+        const f = norm(route);
+        const nowSec = Math.floor(Date.now() / 1000);
+        const out: EtaEntry[] = [];
+        for (const dep of d?.response?.departures || []) {
+          const ti = dep.tripInstance as { trip?: { shortName?: string; route?: { name?: string; longName?: string }; headsign?: { headline?: string } } } | undefined;
+          const sti = dep.stopTimeInstance as { departure?: { time?: number; delay?: number }; arrival?: { time?: number } } | undefined;
+          const rName = String(ti?.trip?.route?.name || ti?.trip?.shortName || '');
+          if (f && norm(rName) !== f) continue;
+          const depTime = Number(sti?.departure?.time ?? sti?.arrival?.time);
+          if (!Number.isFinite(depTime)) continue;
+          const mins = Math.max(0, Math.round((depTime - nowSec) / 60));
+          const isLive = Boolean(dep.vehicle || sti?.departure?.delay != null);
+          const dest = String(ti?.trip?.headsign?.headline || ti?.trip?.route?.longName || rName);
           out.push({
-            minutes: Math.max(0, Math.round(Number(item.duration_ms || 0) / 60000)),
-            etaIso: String(item.time),
-            operator: 'SGBUS',
-            operatorLabel: `Bus ${no}`,
-            dest_en: no,
-            dest_tc: no,
-            kind: 'live_gps',
+            minutes: mins,
+            etaIso: new Date(depTime * 1000).toISOString(),
+            operator: op,
+            operatorLabel: `${op} ${rName}`,
+            dest_en: dest,
+            dest_tc: dest,
+            kind: isLive ? 'live_gps' : 'scheduled_departure',
           });
         }
+        if (out.length > 0) return out.sort((a, b) => (a.minutes ?? 999) - (b.minutes ?? 999)).slice(0, 6);
       }
-      return out.sort((a, b) => (a.minutes ?? 999) - (b.minutes ?? 999)).slice(0, 6);
+      return buildClientHeadwayEtas({
+        operator: op,
+        operatorLabel: route ? `${op} ${route}` : op,
+        dest_en: destEn || `${op} ${route || ''} headway`,
+        dest_tc: destTc || `${op} ${route || ''} 預計班次`,
+        intervalMin: 10,
+      });
+    }
+
+    if (city === 'tpe') {
+      if (stopId.startsWith('TPEMRT:') || opParam === 'TPEMRT') {
+        const iv = localPeakInterval(8, 4, 6);
+        return buildClientHeadwayEtas({
+          operator: 'TPEMRT',
+          operatorLabel: route ? `MRT ${route}` : 'Taipei Metro',
+          dest_en: destEn || `Metro headway ${iv} min`,
+          dest_tc: destTc || `捷運班距約 ${iv} 分鐘`,
+          intervalMin: iv,
+          remark_en: 'Metro schedule estimate',
+          remark_tc: '捷運預計班次',
+        });
+      }
+      const extId = String(params.externalLineId || '');
+      if (extId.startsWith('NTPC:') && isCapacitorNative()) {
+        const rawId = extId.slice(5);
+        const rows = await fetchExternalJson<Record<string, unknown>[]>(
+          `https://data.ntpc.gov.tw/api/datasets/07f7ccb3-ed00-43c4-966d-08e9dab24e95/json?routeid=${encodeURIComponent(rawId)}&size=300`
+        ).catch(() => []);
+        const hit = (Array.isArray(rows) ? rows : []).find((r) => String(r.stopid) === stopId);
+        const sec = hit ? Number(hit.estimatetime) : NaN;
+        if (hit && Number.isFinite(sec) && sec >= 0) {
+          const mins = Math.max(0, Math.round(sec / 60));
+          return [
+            {
+              minutes: mins,
+              etaIso: new Date(Date.now() + mins * 60000).toISOString(),
+              operator: 'TPEBUS',
+              operatorLabel: route ? `Taipei ${route}` : `NTPC ${rawId}`,
+              dest_en: destEn || route,
+              dest_tc: destTc || route,
+              kind: 'live_gps',
+              remark_en: 'Live ETA',
+              remark_tc: '實時動態',
+            },
+          ];
+        }
+      }
+      return buildClientHeadwayEtas({
+        operator: 'TPEBUS',
+        operatorLabel: route ? `Taipei ${route}` : 'Taipei Bus',
+        dest_en: destEn || `${route || 'Taipei Bus'} headway`,
+        dest_tc: destTc || `${route || '台北公車'} 預計班次`,
+        intervalMin: 12,
+      });
+    }
+
+    if (city === 'sel') {
+      const isSubway = stopId.startsWith('SELSUB:') || opParam === 'SELSUB';
+      const iv = isSubway ? localPeakInterval(9, 4, 7) : Number(params.intervalMin) || 10;
+      const op: OperatorCode = isSubway ? 'SELSUB' : 'SELBUS';
+      return buildClientHeadwayEtas({
+        operator: op,
+        operatorLabel: route ? `Seoul ${route}` : isSubway ? 'Seoul Metro' : 'Seoul Bus',
+        dest_en: destEn || `Headway ~${iv} min`,
+        dest_tc: destTc || `預計班距約 ${iv} 分鐘`,
+        intervalMin: iv,
+        remark_en: isSubway ? `Seoul Metro headway ~${iv} min` : `TOPIS headway ~${iv} min`,
+        remark_tc: isSubway ? `首爾地鐵預計班距約 ${iv} 分鐘` : `TOPIS 預計班距約 ${iv} 分鐘`,
+      });
     }
     return [];
   }
-  const resp = await fetch('/api/action/cityStopEta', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(params),
+
+  try {
+    const resp = await fetch('/api/action/cityStopEta', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    if (resp.ok) {
+      const data = (await resp.json()) as { ok?: boolean; items?: EtaEntry[] };
+      if (data.items && data.items.length > 0) return data.items;
+    }
+  } catch {
+    // fallback below
+  }
+
+  const fallbackOp: OperatorCode =
+    opParam ||
+    (city === 'lon'
+      ? 'TFL'
+      : city === 'sg'
+      ? stopId.startsWith('SGMRT:')
+        ? 'SGMRT'
+        : 'SGBUS'
+      : city === 'tpe'
+      ? stopId.startsWith('TPEMRT:')
+        ? 'TPEMRT'
+        : 'TPEBUS'
+      : city === 'sel'
+      ? stopId.startsWith('SELSUB:')
+        ? 'SELSUB'
+        : 'SELBUS'
+      : city === 'mel'
+      ? 'MEL'
+      : 'SYD');
+  return buildClientHeadwayEtas({
+    operator: fallbackOp,
+    operatorLabel: route ? `${fallbackOp} ${route}` : fallbackOp,
+    dest_en: destEn || 'Scheduled headway',
+    dest_tc: destTc || '預計班距',
+    intervalMin: Number(params.intervalMin) || 8,
   });
-  if (!resp.ok) return [];
-  const data = (await resp.json()) as { ok?: boolean; items?: EtaEntry[] };
-  return data.items || [];
 }
 
 /** Fetch ETAs for a specific stop on a RouteDetail, including Joint-Route partner merge! */
@@ -543,6 +769,9 @@ export async function fetchRouteStopEta(
       city: route.city,
       stopId,
       route: route.route,
+      operator: route.operator,
+      dest_en: route.dest_en,
+      dest_tc: route.dest_tc,
       externalLineId: route.externalLineId,
       goBack: route.goBack,
       intervalMin: route.intervalMin,
@@ -681,6 +910,9 @@ export async function fetchPhysicalStopBoard(
       const items = await fetchCityStopEtaBackend({
         city: cityId,
         stopId: primaryRef.stopId,
+        operator: primaryRef.op,
+        dest_en: ps.name_en,
+        dest_tc: ps.name_tc,
       }).catch(() => []);
       if (items.length > 0) {
         const grouped = new Map<string, EtaEntry[]>();

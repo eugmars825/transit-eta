@@ -278,7 +278,7 @@ textarea {
   font-weight: 400;
   line-height: 1.2;
   white-space: nowrap;
-  transition: opacity 160ms ease, transform 160ms ease, border-color 160ms ease;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms cubic-bezier(0.22, 1, 0.36, 1), border-color 160ms ease, background-color 160ms ease;
 }
 
 .gq-chip--outlined {
@@ -334,7 +334,11 @@ textarea {
   padding: 0 20px;
   font-size: 17px;
   line-height: 1.2;
-  transition: opacity 160ms ease, transform 160ms ease, border-color 160ms ease;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms cubic-bezier(0.22, 1, 0.36, 1), border-color 160ms ease, background-color 160ms ease;
+}
+
+.gq-interactive {
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms cubic-bezier(0.22, 1, 0.36, 1), background-color 160ms ease;
 }
 
 .gq-pill-primary {
@@ -381,9 +385,13 @@ textarea {
 /* 5 Interactive States: default, hover, active, focus-visible, disabled */
 .gq-chip:hover:not(:disabled):not([aria-disabled="true"]),
 .gq-pill-primary:hover:not(:disabled):not([aria-disabled="true"]),
-.gq-pill-ghost:hover:not(:disabled):not([aria-disabled="true"]),
+.gq-pill-ghost:hover:not(:disabled):not([aria-disabled="true"]) {
+  opacity: 0.93;
+}
+
 .gq-interactive:hover:not(:disabled):not([aria-disabled="true"]) {
-  opacity: 0.88;
+  background-color: color-mix(in srgb, var(--gq-ink) 4%, transparent);
+  opacity: 1;
 }
 
 .gq-chip--outlined:hover:not(:disabled):not([aria-disabled="true"]),
@@ -394,10 +402,17 @@ textarea {
 
 .gq-chip:active:not(:disabled):not([aria-disabled="true"]),
 .gq-pill-primary:active:not(:disabled):not([aria-disabled="true"]),
-.gq-pill-ghost:active:not(:disabled):not([aria-disabled="true"]),
+.gq-pill-ghost:active:not(:disabled):not([aria-disabled="true"]) {
+  opacity: 0.92;
+  transform: scale(0.974);
+  transition-duration: 90ms;
+}
+
 .gq-interactive:active:not(:disabled):not([aria-disabled="true"]) {
-  opacity: 0.6;
-  transform: scale(0.985);
+  opacity: 0.96;
+  transform: scale(0.992);
+  background-color: color-mix(in srgb, var(--gq-ink) 7%, transparent);
+  transition-duration: 90ms;
 }
 
 .gq-chip:focus-visible,
@@ -468,29 +483,29 @@ textarea {
 
 .tap-pulse-ripple {
   position: absolute;
-  inset: 0;
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    color-mix(in srgb, var(--gq-teal) 18%, transparent) 45%,
-    color-mix(in srgb, var(--gq-teal) 32%, transparent) 65%,
-    transparent 100%
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--gq-ink) 12%, transparent) 0%,
+    color-mix(in srgb, var(--gq-ink) 5%, transparent) 52%,
+    transparent 72%
   );
-  transform: translateX(-100%);
-  animation: tap-pulse-travel 380ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  transform: scale(0.18);
+  opacity: 0.9;
+  will-change: transform, opacity;
+  animation: tap-ripple-natural 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
-@keyframes tap-pulse-travel {
+@keyframes tap-ripple-natural {
   0% {
-    transform: translateX(-90%);
-    opacity: 0.95;
+    transform: scale(0.18);
+    opacity: 0.9;
   }
-  70% {
-    transform: translateX(35%);
-    opacity: 0.85;
+  45% {
+    opacity: 0.55;
   }
   100% {
-    transform: translateX(100%);
+    transform: scale(1);
     opacity: 0;
   }
 }
@@ -514,12 +529,18 @@ textarea {
     transform: none;
   }
   .tap-pulse-ripple {
+    inset: 0 !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: auto !important;
+    height: auto !important;
+    border-radius: inherit;
     transform: none;
-    background: color-mix(in srgb, var(--gq-teal) 22%, transparent);
-    animation: tap-pulse-flash 180ms ease-out forwards;
+    background: color-mix(in srgb, var(--gq-ink) 10%, transparent);
+    animation: tap-pulse-flash 150ms ease-out forwards;
   }
   @keyframes tap-pulse-flash {
-    0% { opacity: 0.9; }
+    0% { opacity: 0.85; }
     100% { opacity: 0; }
   }
   * {
