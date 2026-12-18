@@ -28,9 +28,31 @@ See **[GUIDE.md](./GUIDE.md)** for full step-by-step installation, sideloading, 
 
 ## App Icons
 
-| Rounded App Icon (`512×512`) | Adaptive Maskable Icon (`512×512`) | iOS Touch Icon (`180×180`) |
-| :---: | :---: | :---: |
-| <img src="./public/icons/icon-512.png" width="128" alt="Transit ETA Rounded App Icon 512x512" /><br/><sub><b>Rounded App Icon (<code>512×512</code>)</b><br/>Graphite <code>#141414</code> rounded tile with live <code>#22B8CF</code> ETA telemetry beacon (<code>purpose: "any"</code>)</sub> | <img src="./public/icons/icon-maskable-512.png" width="128" alt="Transit ETA Adaptive Maskable Icon 512x512" /><br/><sub><b>Adaptive Maskable Icon (<code>512×512</code>)</b><br/>Full-bleed Graphite grid with centered safe-zone transit emblem (<code>purpose: "maskable"</code>)</sub> | <img src="./public/icons/apple-touch-icon-180.png" width="128" alt="Transit ETA iOS Apple Touch Icon 180x180" /><br/><sub><b>iOS Touch Icon (<code>180×180</code>)</b><br/>High-contrast Safari Add-to-Home-Screen icon</sub> |
+<table width="100%">
+  <thead>
+    <tr>
+      <th width="33.33%" align="center">Rounded App Icon (<code>512×512</code>)</th>
+      <th width="33.33%" align="center">Adaptive Maskable (<code>512×512</code>)</th>
+      <th width="33.33%" align="center">iOS Touch Icon (<code>180×180</code>)</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="33.33%" align="center" valign="top">
+        <img src="./public/icons/icon-512.png" width="128" height="128" alt="Transit ETA Rounded App Icon 512x512" /><br/>
+        <sub><b>Rounded App Icon (<code>512×512</code>)</b><br/>Graphite <code>#141414</code> rounded tile with live <code>#22B8CF</code> ETA telemetry beacon (<code>purpose: "any"</code>)</sub>
+      </td>
+      <td width="33.33%" align="center" valign="top">
+        <img src="./public/icons/icon-maskable-512.png" width="128" height="128" alt="Transit ETA Adaptive Maskable Icon 512x512" /><br/>
+        <sub><b>Adaptive Maskable (<code>512×512</code>)</b><br/>Full-bleed Graphite grid with centered safe-zone transit emblem (<code>purpose: "maskable"</code>)</sub>
+      </td>
+      <td width="33.33%" align="center" valign="top">
+        <img src="./public/icons/apple-touch-icon-180.png" width="128" height="128" alt="Transit ETA iOS Apple Touch Icon 180x180" /><br/>
+        <sub><b>iOS Touch Icon (<code>180×180</code>)</b><br/>High-contrast Safari Add-to-Home-Screen icon</sub>
+      </td>
+    </tr>
+  </tbody>
+</table>
 
 ---
 
@@ -38,15 +60,59 @@ See **[GUIDE.md](./GUIDE.md)** for full step-by-step installation, sideloading, 
 
 ### Desktop Experience (`1280×800`)
 
-| Two-Pane HK Route & Road-Routed Map (Dark) | Multi-City Live Feed · Sydney `333` | Nearby Stops Split Map · Mong Kok |
-| :---: | :---: | :---: |
-| <img src="./public/screenshots/desktop-routes-dark.png" width="100%" alt="Desktop Two-Pane Hong Kong Route Detail and Live Map" /><br/><sub><b>Desktop Two-Pane Route Detail (Dark)</b><br/>Inspect <code>4,188</code> Hong Kong routes with road-routed polylines, unnumbered stop dots, section fares, and live ETAs.</sub> | <img src="./public/screenshots/desktop-multicity-sydney.png" width="100%" alt="Desktop Sydney 333 Live GPS ETAs and Map" /><br/><sub><b>Multi-City Switcher · Sydney (`333`)</b><br/>Browse <code>972</code> Sydney routes (trains, metro, light rail, ferries, buses) with live GPS ETAs and stop sequences.</sub> | <img src="./public/screenshots/desktop-stops-split.png" width="100%" alt="Desktop Nearby Stops Split Map in Mong Kok" /><br/><sub><b>Nearby Stops Split Board (`100m`–`800m`)</b><br/>Non-overlapping split map and live departure board showing real-time arrivals across rail and bus stops.</sub> |
+<table width="100%">
+  <thead>
+    <tr>
+      <th width="33.33%" align="center">Two-Pane HK Routes</th>
+      <th width="33.33%" align="center">Multi-City · Sydney <code>333</code></th>
+      <th width="33.33%" align="center">Nearby Stops · Mong Kok</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="33.33%" align="center" valign="top">
+        <img src="./public/screenshots/desktop-routes-dark.png" width="100%" alt="Desktop Two-Pane Hong Kong Route Detail and Live Map" /><br/>
+        <sub><b>Desktop Two-Pane Route Detail (Dark)</b><br/>Inspect <code>4,188</code> Hong Kong routes with road-routed polylines, unnumbered stop dots, section fares, and live ETAs.</sub>
+      </td>
+      <td width="33.33%" align="center" valign="top">
+        <img src="./public/screenshots/desktop-multicity-sydney.png" width="100%" alt="Desktop Sydney 333 Live GPS ETAs and Map" /><br/>
+        <sub><b>Multi-City Switcher · Sydney (<code>333</code>)</b><br/>Browse <code>972</code> Sydney routes (trains, metro, light rail, ferries, buses) with live GPS ETAs and stop sequences.</sub>
+      </td>
+      <td width="33.33%" align="center" valign="top">
+        <img src="./public/screenshots/desktop-stops-split.png" width="100%" alt="Desktop Nearby Stops Split Map in Mong Kok" /><br/>
+        <sub><b>Nearby Stops Split Board (<code>100m</code>–<code>800m</code>)</b><br/>Non-overlapping split map and live departure board showing real-time arrivals across rail and bus stops.</sub>
+      </td>
+    </tr>
+  </tbody>
+</table>
 
 ### Mobile PWA (`390×844`)
 
-| Horizontal Chip Sliders & T9 Keypad (Dark) | Light Mode Route Detail · `KMB 918` | Multi-Modal Journey Planner (Dark) |
-| :---: | :---: | :---: |
-| <img src="./public/screenshots/mobile-bus-sliders-dark.png" width="280" alt="Mobile Horizontal Chip Sliders and T9 Keypad" /><br/><sub><b>Graphite Chip Sliders &amp; T9 Keypad</b><br/>Interactive horizontal scroll tracks with arrow controls across mode tabs, all <code>8</code> HK bus operators (<code>2,870</code> bus routes), and compact T9 entry.</sub> | <img src="./public/screenshots/mobile-route-detail-light.png" width="280" alt="Mobile Light Mode Route 918 Detail and Map" /><br/><sub><b>Light Mode Route Detail (<code>918</code>)</b><br/>High-contrast daytime Graphite palette with departure reminder alerts, bookmarking, and unnumbered stop pins.</sub> | <img src="./public/screenshots/mobile-plan-chain-dark.png" width="280" alt="Mobile Multi-Modal Journey Planner Itineraries" /><br/><sub><b>Multi-Modal Journey Planner</b><br/>Origin-to-destination routing across chained transit lines (<code>MTR EAL → MTR ISL</code>) with live transfers and fare/time breakdowns.</sub> |
+<table width="100%">
+  <thead>
+    <tr>
+      <th width="33.33%" align="center">Chip Sliders &amp; Keypad</th>
+      <th width="33.33%" align="center">Light Route Detail · <code>918</code></th>
+      <th width="33.33%" align="center">Journey Planner</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td width="33.33%" align="center" valign="top">
+        <img src="./public/screenshots/mobile-bus-sliders-dark.png" width="240" alt="Mobile Horizontal Chip Sliders and T9 Keypad" /><br/>
+        <sub><b>Graphite Chip Sliders &amp; T9 Keypad</b><br/>Interactive horizontal scroll tracks with arrow controls across mode tabs, all <code>8</code> HK bus operators (<code>2,870</code> bus routes), and compact T9 entry.</sub>
+      </td>
+      <td width="33.33%" align="center" valign="top">
+        <img src="./public/screenshots/mobile-route-detail-light.png" width="240" alt="Mobile Light Mode Route 918 Detail and Map" /><br/>
+        <sub><b>Light Mode Route Detail (<code>918</code>)</b><br/>High-contrast daytime Graphite palette with departure reminder alerts, bookmarking, and unnumbered stop pins.</sub>
+      </td>
+      <td width="33.33%" align="center" valign="top">
+        <img src="./public/screenshots/mobile-plan-chain-dark.png" width="240" alt="Mobile Multi-Modal Journey Planner Itineraries" /><br/>
+        <sub><b>Multi-Modal Journey Planner</b><br/>Origin-to-destination routing across chained transit lines (<code>MTR EAL → MTR ISL</code>) with live transfers and fare/time breakdowns.</sub>
+      </td>
+    </tr>
+  </tbody>
+</table>
 
 ---
 

@@ -465,16 +465,16 @@ export const PlanView: React.FC<PlanViewProps> = ({
           background: 'transparent',
           borderBottom: '1px solid var(--gq-hairline)',
           paddingTop: 'var(--header-top-inset)',
-          paddingLeft: 20,
-          paddingRight: 'var(--pane-pad-right)',
+          paddingLeft: 16,
+          paddingRight: 'max(16px, var(--pane-pad-right))',
           paddingBottom: 10,
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          gap: 8,
+          gap: 6,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
           <AsteriskIcon size={15} />
           <CitySwitcher
             cityId={cityId}
@@ -489,25 +489,27 @@ export const PlanView: React.FC<PlanViewProps> = ({
             data-plan-clock="true"
             className="gq-mono"
             style={{
-              fontSize: 12.5,
-              padding: '3px 9px',
+              fontSize: 12,
+              padding: '3px 7px',
               borderRadius: 'var(--gq-radius)',
               border: '1px solid var(--gq-hairline)',
               background: 'var(--gq-module)',
               color: 'var(--gq-secondary)',
+              whiteSpace: 'nowrap',
+              flexShrink: 0,
             }}
           >
             {clockText}
           </span>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
           <button
             type="button"
             data-clear-plan="true"
             onClick={handleClearPlan}
             className="gq-chip gq-chip--outlined"
-            style={{ height: 32, padding: '0 10px', fontSize: 12 }}
+            style={{ height: 32, padding: '0 10px', fontSize: 12, whiteSpace: 'nowrap', flexShrink: 0 }}
           >
             {c.clearPlan}
           </button>
@@ -516,7 +518,7 @@ export const PlanView: React.FC<PlanViewProps> = ({
             data-theme-toggle="true"
             onClick={onCycleTheme}
             className="gq-chip gq-chip--outlined"
-            style={{ height: 32, padding: '0 8px', fontSize: 12 }}
+            style={{ height: 32, padding: '0 8px', fontSize: 12, flexShrink: 0 }}
           >
             <ThemeIcon mode={themePref} size={14} />
           </button>
@@ -525,7 +527,7 @@ export const PlanView: React.FC<PlanViewProps> = ({
             data-lang-toggle="true"
             onClick={onToggleLang}
             className="gq-chip gq-chip--outlined"
-            style={{ height: 32, minWidth: 36, padding: '0 9px', fontSize: 12.5, fontWeight: 500, color: 'var(--gq-ink)', justifyContent: 'center' }}
+            style={{ height: 32, minWidth: 36, padding: '0 9px', fontSize: 12.5, fontWeight: 500, color: 'var(--gq-ink)', justifyContent: 'center', flexShrink: 0 }}
           >
             {c.langSwitch}
           </button>
