@@ -608,9 +608,37 @@ def main():
             pp.screenshot(path=str(FRAMES / "09-shuiwo-scroll-replay-390.png"))
             pp.click('[data-sheet-close="true"]')
 
-            # Plan tab at 390x844: Bus -> MTR -> MTR chain + zero-shift overlays
+            # Plan tab at 390x844: header consistency + bottom nav pinning + Clear+Submit flow + Bus -> MTR -> MTR chain
             pp.click('[data-nav-tab="plan"]')
             pp.wait_for_selector('[data-plan-view="true"]')
+
+            plan_header_and_nav = pp.evaluate("""() => {
+              const hdr = document.querySelector('[data-plan-header="true"]');
+              const themeBtn = document.querySelector('[data-plan-header="true"] [data-theme-toggle="true"]');
+              const clearBtn = document.querySelector('[data-clear-plan="true"]');
+              const nav = document.querySelector('[data-nav-bottom="true"]');
+              const rootEl = document.getElementById('root');
+              return {
+                hasTransitTitle: Boolean(hdr && hdr.innerText.includes('Transit ETA')),
+                hasThemeLabel: Boolean(themeBtn && themeBtn.innerText.trim().length > 0),
+                clockCount: document.querySelectorAll('[data-plan-clock="true"]').length,
+                clearHeight: clearBtn ? Math.round(clearBtn.getBoundingClientRect().height) : 99,
+                navBottomPx: nav ? Math.round(nav.getBoundingClientRect().bottom) : -1,
+                rootPosition: rootEl ? getComputedStyle(rootEl).position : '',
+              };
+            }""")
+            summary["checks"]["plan_header_and_nav_390"] = plan_header_and_nav
+
+            # Test direct typed destination + Find routes submit (without picking dropdown item!)
+            pp.fill('[data-plan-dest-input="true"]', 'Central')
+            pp.wait_for_timeout(120)
+            pp.click('[data-plan-submit="true"]')
+            pp.wait_for_selector('[data-plan-itinerary]', timeout=8000)
+            summary["checks"]["plan_submit_without_dropdown_count"] = pp.locator('[data-plan-itinerary]').count()
+
+            pp.click('[data-clear-plan="true"]')
+            pp.wait_for_timeout(150)
+
             pp.fill('[data-plan-orig-input="true"]', 'Tai Po Central')
             pp.wait_for_timeout(350)
             pp.locator('[data-plan-view="true"] button').filter(has_text="Tai Po").first.click()
@@ -880,6 +908,36 @@ def main():
                     wait_for_stop1_eta(sp)
                     sel_pwa_txt = sp.locator('[data-stop-row="1"]').inner_text()
                     pwa_cities["sel_eta_ok"] = ("ETA unavailable" not in sel_pwa_txt) and bool(re.search(r"\b(\d+m|min|Now|\d{2}:\d{2})\b", sel_pwa_txt))
+                    sp.click('[data-back-btn="true"]')
+                    sp.wait_for_selector('[data-route-search-input="true"]')
+
+                    # Verify Sydney T4 distinct corridors (Waterfall vs Cronulla) & real >=25 stop routes in standalone PWA
+                    sp.click('[data-city-switcher="true"]')
+                    sp.wait_for_selector('[data-city-modal="true"]')
+                    sp.click('[data-city-option="syd"]')
+                    sp.wait_for_function(
+                        """() => {
+                          const v = document.querySelector('[data-transit-view]');
+                          return Boolean(v && v.getAttribute('data-store-city') === 'syd' && v.getAttribute('data-city-loading') === 'false');
+                        }""",
+                        timeout=15000,
+                    )
+                    sp.fill('[data-route-search-input="true"]', 'T4')
+                    sp.wait_for_timeout(200)
+                    t4_rows = sp.locator('[data-route-row="T4"]').count()
+                    syd_t4_variants = []
+                    for r_idx in range(min(2, t4_rows)):
+                        sp.locator('[data-route-row="T4"]').nth(r_idx).click()
+                        sp.wait_for_selector('[data-route-detail]')
+                        sp.wait_for_timeout(500)
+                        stops_cnt = sp.locator('[data-stop-row]').count()
+                        first_stop = sp.locator('[data-stop-row="1"]').inner_text().splitlines()[0] if stops_cnt > 0 else ""
+                        last_stop = sp.locator(f'[data-stop-row="{stops_cnt}"]').inner_text().splitlines()[0] if stops_cnt > 0 else ""
+                        syd_t4_variants.append({"stops": stops_cnt, "first": first_stop, "last": last_stop})
+                        sp.click('[data-back-btn="true"]')
+                        sp.wait_for_selector('[data-route-search-input="true"]')
+                    pwa_cities["syd_t4"] = {"rows": t4_rows, "variants": syd_t4_variants}
+
                     summary["checks"]["standalone_pwa_cities"] = pwa_cities
                     ctx_static.close()
                 finally:
@@ -961,6 +1019,11 @@ def main():
     if "standalone_pwa_cities" in summary["checks"]:
         spwa = summary["checks"]["standalone_pwa_cities"]
         assert spwa.get("sel_eta_ok") is True, f"Standalone PWA SEL ETA failed: {spwa}"
+        t4_info = spwa.get("syd_t4", {})
+        assert t4_info.get("rows", 0) >= 4, f"Sydney T4 rows too few: {t4_info}"
+        vars_list = t4_info.get("variants", [])
+        assert len(vars_list) >= 2 and all(v["stops"] >= 25 for v in vars_list), f"Sydney T4 stops invalid: {t4_info}"
+        assert vars_list[0]["last"] != vars_list[1]["last"] or vars_list[0]["first"] != vars_list[1]["first"], f"Sydney T4 variants collapsed: {t4_info}"
         for cid in ["sg", "tpe", "sel", "syd", "mel"]:
             assert all(v > 0 for v in spwa[cid]["tabCounts"].values()), f"Standalone PWA {cid} empty tab: {spwa[cid]}"
     car = summary["checks"]["city_api_routes"]
@@ -974,6 +1037,10 @@ def main():
     assert summary["checks"]["sheet_above_attribution"] is True, "Leaflet attribution overlaps phone sheet!"
     sw = summary["checks"]["shui_wo_scroll_replay"]
     assert sw["overlaps"] == 0 and sw["overlapsAfterRefresh"] == 0, f"Shui Wo overlap: {sw}"
+    phn = summary["checks"]["plan_header_and_nav_390"]
+    assert phn["hasTransitTitle"] and phn["hasThemeLabel"] and phn["clockCount"] == 0, f"Plan header mismatch: {phn}"
+    assert phn["clearHeight"] <= 36 and phn["rootPosition"] == "fixed" and abs(phn["navBottomPx"] - 844) <= 1, f"Nav/Clear check failed: {phn}"
+    assert summary["checks"]["plan_submit_without_dropdown_count"] >= 1, "Plan submit without dropdown failed!"
     assert summary["checks"]["plan_overlay_zero_shift"] is True
     assert summary["checks"]["plan_bus_mtr_mtr_chain"] is True
     assert summary["checks"]["pwa_offline_reload"] is True

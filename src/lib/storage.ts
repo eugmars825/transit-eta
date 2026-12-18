@@ -209,7 +209,10 @@ export async function deleteCustomRedRouteAction(id: string): Promise<TransitRou
   return res.customRedRoutes;
 }
 
-export async function fetchExternalJson<T>(url: string, opts?: { useProxy?: boolean }): Promise<T> {
+export async function fetchExternalJson<T>(
+  url: string,
+  opts?: { useProxy?: boolean; timeoutMs?: number }
+): Promise<T> {
   const useProxy = opts?.useProxy ?? false;
   if (!isStandaloneEdition() && useProxy) {
     const res = await callAction<{ ok: boolean; data: T; error?: string }>('proxyjson', { url });
@@ -217,7 +220,7 @@ export async function fetchExternalJson<T>(url: string, opts?: { useProxy?: bool
     return res.data;
   }
   const ctrl = new AbortController();
-  const timer = window.setTimeout(() => ctrl.abort(), 12000);
+  const timer = window.setTimeout(() => ctrl.abort(), opts?.timeoutMs ?? 12000);
   try {
     const r = await fetch(url, { signal: ctrl.signal });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);

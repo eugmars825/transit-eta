@@ -45,6 +45,7 @@ export const NavShell: React.FC<NavShellProps> = ({
         flexDirection: isWide ? 'row' : 'column',
         width: '100%',
         height: '100%',
+        minHeight: 0,
         overflow: 'hidden',
       }}
     >
@@ -166,7 +167,7 @@ export const NavShell: React.FC<NavShellProps> = ({
           style={{
             flexShrink: 0,
             width: '100%',
-            padding: '6px 20px calc(10px + var(--safe-bottom))',
+            padding: '6px 20px var(--nav-bottom-pad)',
             background: 'transparent',
             zIndex: 40,
           }}

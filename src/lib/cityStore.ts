@@ -3,10 +3,10 @@ import type {
   OperatorCode,
   PhysicalStop,
   PlanItinerary,
+  PlanLeg,
   StopPoint,
   TransitRoute,
 } from '../types/transit';
-import { CITY_BY_ID } from './cities';
 import { havMeters, loadReferenceData, type ReferenceStore } from './dataStore';
 import { fetchExternalJson, isCapacitorNative, isStandaloneEdition } from './storage';
 
@@ -106,25 +106,31 @@ function buildReferenceStoreFromCityPayload(payload: CitySnapshotPayload): Refer
   };
 }
 
-function buildSynthStops(cityId: CityId, route: TransitRoute): { stops: StopPoint[] } {
-  const ctr = CITY_BY_ID[cityId]?.center || { lat: 0, lng: 0 };
-  const s1: StopPoint = {
-    id: `${route.operator}:SYN:${route.id}:0`,
-    code: route.route,
-    name_en: route.orig_en || `${route.route} Origin`,
-    name_tc: route.orig_tc || route.orig_en || `${route.route} 起點`,
-    lat: ctr.lat - 0.008,
-    lng: ctr.lng - 0.008,
-  };
-  const s2: StopPoint = {
-    id: `${route.operator}:SYN:${route.id}:1`,
-    code: route.route,
-    name_en: route.dest_en || `${route.route} Terminus`,
-    name_tc: route.dest_tc || route.dest_en || `${route.route} 終點`,
-    lat: ctr.lat + 0.008,
-    lng: ctr.lng + 0.008,
-  };
-  return { stops: [s1, s2] };
+function findSnapshotStops(snap: CitySnapshotPayload, route: TransitRoute): StopPoint[] {
+  const routes = snap.routes || [];
+  const exact = routes.find((r) => r.id === route.id);
+  const pickValid = (r: TransitRoute | undefined): StopPoint[] =>
+    (r?.stops || [])
+      .map((sid) => snap.stops?.[sid])
+      .filter((s): s is StopPoint => Boolean(s));
+
+  const exactStops = pickValid(exact);
+  if (exactStops.length >= 2) return exactStops;
+
+  const sameRoute = routes.find(
+    (r) =>
+      r.operator === route.operator &&
+      r.route === route.route &&
+      (r.orig_en === route.orig_en || r.dest_en === route.dest_en) &&
+      (r.stops?.length || 0) >= 2
+  );
+  const sameStops = pickValid(sameRoute);
+  if (sameStops.length >= 2) return sameStops;
+
+  const anySameNo = routes.find(
+    (r) => r.operator === route.operator && r.route === route.route && (r.stops?.length || 0) >= 2
+  );
+  return pickValid(anySameNo);
 }
 
 async function callCityAction<T>(action: string, params: Record<string, unknown>): Promise<T> {
@@ -534,24 +540,22 @@ export async function hydrateCityRouteStops(
           }
         }
         const snap = await loadCitySnapshot(cityId);
-        const snapRoute = (snap.routes || []).find((r) => r.id === route.id);
-        if (snapRoute && snapRoute.stops?.length > 0) {
-          const snapStops = snapRoute.stops
-            .map((sid) => snap.stops?.[sid])
-            .filter((s): s is StopPoint => Boolean(s));
-          if (snapStops.length > 0) return { stops: snapStops };
-        }
-        return buildSynthStops(cityId, route);
+        const snapStops = findSnapshotStops(snap, route);
+        return { stops: snapStops };
       }
 
-      return callCityAction<{ stops: StopPoint[]; polyline?: [number, number][] }>('cityRouteStops', {
+      const srvRes = await callCityAction<{ stops: StopPoint[]; polyline?: [number, number][] }>('cityRouteStops', {
         city: cityId,
         routeId: route.id,
         externalLineId: route.externalLineId,
         externalTripId: route.externalTripId,
         dir,
         goBack: route.goBack || '0',
-      });
+      }).catch(() => ({ stops: [] as StopPoint[] }));
+      if ((srvRes.stops?.length || 0) > 0) return srvRes;
+
+      const snap = await loadCitySnapshot(cityId);
+      return { stops: findSnapshotStops(snap, route) };
     })().catch((err) => {
       routeStopsCache.delete(cacheKey);
       throw err;
@@ -609,7 +613,81 @@ export async function fetchCityPlan(
   destLat: number,
   destLng: number
 ): Promise<PlanItinerary[] | null> {
-  if (cityId !== 'lon' || isStandaloneEdition()) return null;
+  if (cityId !== 'lon') return null;
+  if (isStandaloneEdition()) {
+    try {
+      const url = `https://api.tfl.gov.uk/Journey/JourneyResults/${origLat.toFixed(5)},${origLng.toFixed(5)}/to/${destLat.toFixed(5)},${destLng.toFixed(5)}?nationalSearch=false&timeIs=Departing`;
+      const data = await fetchExternalJson<{
+        journeys?: {
+          duration?: number;
+          fare?: { totalCost?: number };
+          legs?: {
+            duration?: number;
+            distance?: number;
+            mode?: { id?: string; name?: string };
+            routeOptions?: { name?: string; lineIdentifier?: { id?: string } }[];
+            departurePoint?: { commonName?: string; lat?: number; lon?: number; naptanId?: string };
+            arrivalPoint?: { commonName?: string; lat?: number; lon?: number; naptanId?: string };
+            path?: { stopPoints?: unknown[] };
+          }[];
+        }[];
+      }>(url, { timeoutMs: 4500 });
+      const out: PlanItinerary[] = [];
+      for (const [idx, j] of (data.journeys || []).slice(0, 8).entries()) {
+        const legs: PlanLeg[] = [];
+        let walkMeters = 0;
+        let transitCount = 0;
+        for (const lg of j.legs || []) {
+          const mId = String(lg.mode?.id || 'walking').toLowerCase();
+          if (mId === 'walking' || mId === 'walk') {
+            walkMeters += Math.round(Number(lg.distance || 0));
+            continue;
+          }
+          transitCount++;
+          const ro = lg.routeOptions?.[0];
+          const routeName = String(ro?.name || lg.mode?.name || mId);
+          const modeMap: Record<string, PlanLeg['mode']> = {
+            bus: 'bus',
+            dlr: 'lrt',
+            tram: 'tram',
+            'river-bus': 'ferry',
+          };
+          legs.push({
+            mode: modeMap[mId] || 'mtr',
+            operator: 'TFL',
+            route: routeName,
+            routeId: `TFL|${ro?.lineIdentifier?.id || routeName}|outbound`,
+            fromName_en: String(lg.departurePoint?.commonName || 'Origin'),
+            fromName_tc: String(lg.departurePoint?.commonName || 'Origin'),
+            toName_en: String(lg.arrivalPoint?.commonName || 'Destination'),
+            toName_tc: String(lg.arrivalPoint?.commonName || 'Destination'),
+            fromLat: Number(lg.departurePoint?.lat || origLat),
+            fromLng: Number(lg.departurePoint?.lon || origLng),
+            toLat: Number(lg.arrivalPoint?.lat || destLat),
+            toLng: Number(lg.arrivalPoint?.lon || destLng),
+            fromStopId: lg.departurePoint?.naptanId,
+            toStopId: lg.arrivalPoint?.naptanId,
+            stopsCount: Array.isArray(lg.path?.stopPoints) ? lg.path.stopPoints.length : 1,
+            minutes: Math.max(1, Math.round(Number(lg.duration || 5))),
+            fare: null,
+          });
+        }
+        if (legs.length === 0) continue;
+        out.push({
+          id: `tfl-j-${idx}-${j.duration || 0}`,
+          legs,
+          totalMinutes: Math.max(1, Math.round(Number(j.duration || 10))),
+          walkMeters,
+          transfers: Math.max(0, transitCount - 1),
+          totalFare: j.fare?.totalCost != null ? Number((j.fare.totalCost / 100).toFixed(2)) : null,
+          firstEtaMinutes: null,
+        });
+      }
+      return out.length > 0 ? out : null;
+    } catch {
+      return null;
+    }
+  }
   const res = await callCityAction<{ results?: PlanItinerary[] | null }>('cityPlan', {
     city: cityId,
     origLat,

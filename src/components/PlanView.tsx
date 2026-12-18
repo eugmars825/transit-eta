@@ -13,6 +13,7 @@ import type { ReferenceStore } from '../lib/dataStore';
 import {
   computeMultiModalPlans,
   hydratePlanLiveEtas,
+  searchLocalPlaces,
   searchPlaces,
   type PlannerModeFilter,
 } from '../lib/planner';
@@ -71,9 +72,6 @@ export const PlanView: React.FC<PlanViewProps> = ({
   const c = COPY[lang];
   const cityCfg = CITY_BY_ID[cityId] || CITY_BY_ID.hk;
   const quickCorridors = cityCfg.quickCorridors;
-  const [clockText, setClockText] = useState(() =>
-    new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
-  );
 
   const [origText, setOrigText] = useState('');
   const [destText, setDestText] = useState('');
@@ -83,6 +81,8 @@ export const PlanView: React.FC<PlanViewProps> = ({
   const [destSuggestions, setDestSuggestions] = useState<PlaceCandidate[]>([]);
   const [activeField, setActiveField] = useState<'orig' | 'dest' | null>(null);
   const [mapPickMode, setMapPickMode] = useState<'orig' | 'dest' | null>(null);
+  const [isPlanning, setIsPlanning] = useState(false);
+  const [planError, setPlanError] = useState<string | null>(null);
 
   const [timeMode, setTimeMode] = useState<'now' | 'depart' | 'arrive'>('now');
   const [timeValue, setTimeValue] = useState('09:00');
@@ -94,19 +94,12 @@ export const PlanView: React.FC<PlanViewProps> = ({
   const timeBtnRef = useRef<HTMLButtonElement | null>(null);
   const transitBtnRef = useRef<HTMLButtonElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
+  const inputModuleRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const resultsRef = useRef<HTMLDivElement | null>(null);
 
   const [plans, setPlans] = useState<PlanItinerary[]>([]);
   const [selectedPlan, setSelectedPlan] = useState<PlanItinerary | null>(null);
-
-  useEffect(() => {
-    const id = window.setInterval(() => {
-      setClockText(
-        new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
-      );
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, []);
 
   useEffect(() => {
     if (initialDest) {
@@ -115,6 +108,24 @@ export const PlanView: React.FC<PlanViewProps> = ({
       onConsumeInitialDest?.();
     }
   }, [initialDest, lang, onConsumeInitialDest]);
+
+  useEffect(() => {
+    if (!activeField) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const t = e.target as Node;
+      if (inputModuleRef.current?.contains(t)) return;
+      setActiveField(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setActiveField(null);
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [activeField]);
 
   useEffect(() => {
     if (!openOverlay) return;
@@ -160,6 +171,8 @@ export const PlanView: React.FC<PlanViewProps> = ({
     setDestText('');
     setPlans([]);
     setSelectedPlan(null);
+    setPlanError(null);
+    setIsPlanning(false);
   }, [cityId]);
 
   useEffect(() => {
@@ -167,10 +180,19 @@ export const PlanView: React.FC<PlanViewProps> = ({
       setOrigSuggestions([]);
       return;
     }
+    setOrigSuggestions(searchLocalPlaces(store, origText, cityId));
+    let cancelled = false;
     const id = window.setTimeout(() => {
-      searchPlaces(store, origText, cityId).then(setOrigSuggestions);
+      searchPlaces(store, origText, cityId)
+        .then((res) => {
+          if (!cancelled) setOrigSuggestions(res);
+        })
+        .catch(() => {});
     }, 160);
-    return () => window.clearTimeout(id);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(id);
+    };
   }, [store, origText, activeField, cityId]);
 
   useEffect(() => {
@@ -178,10 +200,19 @@ export const PlanView: React.FC<PlanViewProps> = ({
       setDestSuggestions([]);
       return;
     }
+    setDestSuggestions(searchLocalPlaces(store, destText, cityId));
+    let cancelled = false;
     const id = window.setTimeout(() => {
-      searchPlaces(store, destText, cityId).then(setDestSuggestions);
+      searchPlaces(store, destText, cityId)
+        .then((res) => {
+          if (!cancelled) setDestSuggestions(res);
+        })
+        .catch(() => {});
     }, 160);
-    return () => window.clearTimeout(id);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(id);
+    };
   }, [store, destText, activeField, cityId]);
 
   useEffect(() => {
@@ -190,24 +221,43 @@ export const PlanView: React.FC<PlanViewProps> = ({
       return;
     }
     let cancelled = false;
+    setPlanError(null);
+    setIsPlanning(true);
     if (cityId === 'lon') {
-      fetchCityPlan('lon', origPlace.lat, origPlace.lng, destPlace.lat, destPlace.lng).then((lonRes) => {
-        if (cancelled) return;
-        if (lonRes && lonRes.length > 0) {
-          setPlans(lonRes);
-          return;
-        }
-        setPlans(
-          computeMultiModalPlans(store, {
-            origLat: origPlace.lat,
-            origLng: origPlace.lng,
-            destLat: destPlace.lat,
-            destLng: destPlace.lng,
-            allowedModes: selectedModes,
-            sortBy,
-          })
-        );
-      });
+      fetchCityPlan('lon', origPlace.lat, origPlace.lng, destPlace.lat, destPlace.lng)
+        .then((lonRes) => {
+          if (cancelled) return;
+          if (lonRes && lonRes.length > 0) {
+            setPlans(lonRes);
+            return;
+          }
+          setPlans(
+            computeMultiModalPlans(store, {
+              origLat: origPlace.lat,
+              origLng: origPlace.lng,
+              destLat: destPlace.lat,
+              destLng: destPlace.lng,
+              allowedModes: selectedModes,
+              sortBy,
+            })
+          );
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setPlans(
+            computeMultiModalPlans(store, {
+              origLat: origPlace.lat,
+              origLng: origPlace.lng,
+              destLat: destPlace.lat,
+              destLng: destPlace.lng,
+              allowedModes: selectedModes,
+              sortBy,
+            })
+          );
+        })
+        .finally(() => {
+          if (!cancelled) setIsPlanning(false);
+        });
       return () => {
         cancelled = true;
       };
@@ -222,9 +272,14 @@ export const PlanView: React.FC<PlanViewProps> = ({
       sortBy,
     });
     setPlans(computed);
-    hydratePlanLiveEtas(store, computed).then((hydrated) => {
-      if (!cancelled) setPlans(hydrated);
-    });
+    hydratePlanLiveEtas(store, computed)
+      .then((hydrated) => {
+        if (!cancelled) setPlans(hydrated);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setIsPlanning(false);
+      });
     return () => {
       cancelled = true;
     };
@@ -269,12 +324,64 @@ export const PlanView: React.FC<PlanViewProps> = ({
   };
 
   const handleClearPlan = () => {
+    setOrigPlace(cityCfg.defaultOrig);
     setOrigText('');
     setDestText('');
     setDestPlace(null);
     setPlans([]);
     setSelectedPlan(null);
     setMapPickMode(null);
+    setPlanError(null);
+    setIsPlanning(false);
+  };
+
+  const resolveTypedPlace = async (rawText: string, existing: PlaceCandidate | null): Promise<PlaceCandidate | null> => {
+    const t = rawText.trim();
+    if (!t) return existing;
+    if (
+      existing &&
+      (existing.name_en.toLowerCase() === t.toLowerCase() || existing.name_tc.toLowerCase() === t.toLowerCase())
+    ) {
+      return existing;
+    }
+    const localHits = searchLocalPlaces(store, t, cityId);
+    if (localHits.length > 0) return localHits[0];
+    const remoteHits = await searchPlaces(store, t, cityId).catch(() => []);
+    return remoteHits[0] || null;
+  };
+
+  const handleSubmitPlan = async () => {
+    setActiveField(null);
+    setPlanError(null);
+    if (!destText.trim() && !destPlace) return;
+    setIsPlanning(true);
+    try {
+      const [resolvedOrig, resolvedDest] = await Promise.all([
+        origText.trim() ? resolveTypedPlace(origText, origPlace) : Promise.resolve(origPlace || cityCfg.defaultOrig),
+        resolveTypedPlace(destText, destPlace),
+      ]);
+      if (origText.trim() && !resolvedOrig) {
+        setPlanError(c.planPlaceNotFound(origText.trim()));
+        setIsPlanning(false);
+        return;
+      }
+      if (!resolvedDest) {
+        setPlanError(c.planPlaceNotFound(destText.trim() || c.planTo));
+        setIsPlanning(false);
+        return;
+      }
+      if (resolvedOrig) {
+        setOrigPlace(resolvedOrig);
+        if (origText.trim()) setOrigText(pickText(resolvedOrig.name_en, resolvedOrig.name_tc, lang));
+      }
+      setDestPlace(resolvedDest);
+      setDestText(pickText(resolvedDest.name_en, resolvedDest.name_tc, lang));
+      window.requestAnimationFrame(() => {
+        resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
+    } catch {
+      setIsPlanning(false);
+    }
   };
 
   // Timeline detail view when an itinerary is pushed
@@ -459,23 +566,38 @@ export const PlanView: React.FC<PlanViewProps> = ({
         paddingBottom: 'var(--scroll-end-gap)',
       }}
     >
-      {/* Top Canvas Nav Bar */}
+      {/* Top Canvas Nav Bar (identical structure & spacing across Transit, Stops, Plan, Saved) */}
       <header
+        data-plan-header="true"
         style={{
+          flexShrink: 0,
           background: 'transparent',
-          borderBottom: '1px solid var(--gq-hairline)',
           paddingTop: 'var(--header-top-inset)',
-          paddingLeft: 16,
-          paddingRight: 'max(16px, var(--pane-pad-right))',
+          paddingLeft: 20,
+          paddingRight: 'var(--pane-pad-right)',
           paddingBottom: 10,
+          borderBottom: '1px solid var(--gq-hairline)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          gap: 6,
+          gap: 10,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-          <AsteriskIcon size={15} />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
+          <span style={{ color: 'var(--gq-ink)', display: 'inline-flex', flexShrink: 0 }}>
+            <AsteriskIcon size={16} />
+          </span>
+          <span
+            style={{
+              fontSize: 17,
+              fontWeight: 400,
+              color: 'var(--gq-ink)',
+              lineHeight: 1.2,
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {c.appTitle}
+          </span>
           <CitySwitcher
             cityId={cityId}
             autoCityGps={autoCityGps}
@@ -485,67 +607,81 @@ export const PlanView: React.FC<PlanViewProps> = ({
             onToggleAutoGps={onToggleAutoGps}
             onDetectCityByGps={onDetectCityByGps}
           />
-          <span
-            data-plan-clock="true"
-            className="gq-mono"
-            style={{
-              fontSize: 12,
-              padding: '3px 7px',
-              borderRadius: 'var(--gq-radius)',
-              border: '1px solid var(--gq-hairline)',
-              background: 'var(--gq-module)',
-              color: 'var(--gq-secondary)',
-              whiteSpace: 'nowrap',
-              flexShrink: 0,
-            }}
-          >
-            {clockText}
-          </span>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-          <button
-            type="button"
-            data-clear-plan="true"
-            onClick={handleClearPlan}
-            className="gq-chip gq-chip--outlined"
-            style={{ height: 32, padding: '0 10px', fontSize: 12, whiteSpace: 'nowrap', flexShrink: 0 }}
-          >
-            {c.clearPlan}
-          </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
           <button
             type="button"
             data-theme-toggle="true"
+            data-theme-pref={themePref}
+            aria-label={`Theme: ${c.themeLabel(themePref)}`}
             onClick={onCycleTheme}
             className="gq-chip gq-chip--outlined"
-            style={{ height: 32, padding: '0 8px', fontSize: 12, flexShrink: 0 }}
+            style={{
+              height: 32,
+              padding: '0 10px',
+              fontSize: 12.5,
+              gap: 5,
+            }}
           >
             <ThemeIcon mode={themePref} size={14} />
+            <span>{c.themeLabel(themePref)}</span>
           </button>
+
           <button
             type="button"
             data-lang-toggle="true"
+            aria-label="Toggle language"
             onClick={onToggleLang}
             className="gq-chip gq-chip--outlined"
-            style={{ height: 32, minWidth: 36, padding: '0 9px', fontSize: 12.5, fontWeight: 500, color: 'var(--gq-ink)', justifyContent: 'center', flexShrink: 0 }}
+            style={{
+              height: 32,
+              minWidth: 38,
+              padding: '0 10px',
+              fontSize: 13,
+              fontWeight: 500,
+              color: 'var(--gq-ink)',
+              justifyContent: 'center',
+            }}
           >
             {c.langSwitch}
           </button>
         </div>
       </header>
 
-      {/* Hero Headline on Grid */}
-      <div style={{ padding: '14px 20px 10px 20px' }}>
+      {/* Hero Headline on Grid with Clear chip */}
+      <div
+        style={{
+          padding: '14px 20px 10px 20px',
+          display: 'flex',
+          alignItems: 'baseline',
+          justifyContent: 'space-between',
+          gap: 10,
+        }}
+      >
         <h1 style={{ margin: 0, fontSize: 30, fontWeight: 300, lineHeight: 1.12, letterSpacing: '-0.6px', color: 'var(--gq-ink)' }}>
           {c.heroPlanLead}{' '}
           <span className="gq-accent-serif" data-accent-serif="true" style={{ fontSize: 34 }}>
             {c.heroPlanAccent}
           </span>
         </h1>
+        <button
+          type="button"
+          data-clear-plan="true"
+          onClick={handleClearPlan}
+          className="gq-chip gq-chip--outlined"
+          style={{ height: 30, padding: '0 10px', fontSize: 12.5, whiteSpace: 'nowrap', flexShrink: 0 }}
+        >
+          {c.clearPlan}
+        </button>
       </div>
 
       {/* Stacked Graphite Input Module */}
-      <div className="gq-module" style={{ margin: '0 20px 12px 20px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div
+        ref={inputModuleRef}
+        className="gq-module"
+        style={{ position: 'relative', margin: '0 20px 12px 20px', display: 'flex', flexDirection: 'column', gap: 10 }}
+      >
         {/* Origin */}
         <div style={{ position: 'relative' }}>
           <label htmlFor="plan-orig-input" style={{ display: 'block', fontSize: 12, fontWeight: 500, color: 'var(--gq-secondary)', marginBottom: 4 }}>
@@ -555,11 +691,19 @@ export const PlanView: React.FC<PlanViewProps> = ({
             id="plan-orig-input"
             data-plan-orig-input="true"
             type="text"
+            enterKeyHint="next"
             value={origText}
             placeholder={origPlace ? pickText(origPlace.name_en, origPlace.name_tc, lang) : c.planFromPlaceholder}
             onFocus={() => setActiveField('orig')}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                void handleSubmitPlan();
+              }
+            }}
             onChange={(e) => {
               setOrigText(e.target.value);
+              setPlanError(null);
               setActiveField('orig');
             }}
             className="gq-field"
@@ -657,11 +801,19 @@ export const PlanView: React.FC<PlanViewProps> = ({
               id="plan-dest-input"
               data-plan-dest-input="true"
               type="text"
+              enterKeyHint="search"
               value={destText}
               placeholder={c.planToPlaceholder}
               onFocus={() => setActiveField('dest')}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleSubmitPlan();
+                }
+              }}
               onChange={(e) => {
                 setDestText(e.target.value);
+                setPlanError(null);
                 setActiveField('dest');
               }}
               className="gq-field"
@@ -692,49 +844,6 @@ export const PlanView: React.FC<PlanViewProps> = ({
               <PinIcon size={15} />
             </button>
           </div>
-          {activeField === 'dest' && destSuggestions.length > 0 && (
-            <div
-              style={{
-                position: 'absolute',
-                left: 0,
-                right: 0,
-                top: '100%',
-                marginTop: 4,
-                zIndex: 90,
-                background: 'var(--gq-module)',
-                border: '1px solid var(--gq-outline)',
-                borderRadius: 'var(--gq-radius)',
-                maxHeight: 220,
-                overflowY: 'auto',
-              }}
-            >
-              {destSuggestions.map((cand) => (
-                <button
-                  key={cand.id}
-                  type="button"
-                  data-plan-suggestion={cand.name_en}
-                  onClick={() => {
-                    setDestPlace(cand);
-                    setDestText(pickText(cand.name_en, cand.name_tc, lang));
-                    setActiveField(null);
-                  }}
-                  className="gq-interactive"
-                  style={{
-                    width: '100%',
-                    border: 'none',
-                    borderBottom: '1px solid var(--gq-hairline)',
-                    background: 'transparent',
-                    padding: '9px 12px',
-                    textAlign: 'left',
-                    color: 'var(--gq-ink)',
-                  }}
-                >
-                  <div style={{ fontSize: 14, fontWeight: 400 }}>{pickText(cand.name_en, cand.name_tc, lang)}</div>
-                  {cand.sub_en && <div style={{ fontSize: 12, color: 'var(--gq-secondary)' }}>{pickText(cand.sub_en, cand.sub_tc, lang)}</div>}
-                </button>
-              ))}
-            </div>
-          )}
         </div>
 
         {/* Time & Transit collapsed summary buttons + Sort selector (zero layout shift) */}
@@ -871,6 +980,70 @@ export const PlanView: React.FC<PlanViewProps> = ({
             </div>
           )}
         </div>
+
+        {/* Explicit Plan Action Button (unobstructed; resolves typed text & computes immediately) */}
+        <button
+          type="button"
+          data-plan-submit="true"
+          disabled={isPlanning || (!destText.trim() && !destPlace)}
+          onClick={() => {
+            void handleSubmitPlan();
+          }}
+          className="gq-pill-primary"
+          style={{
+            width: '100%',
+            minHeight: 40,
+            height: 40,
+            fontSize: 15,
+          }}
+        >
+          {isPlanning ? c.planSearching : c.planSearchBtn}
+        </button>
+
+        {/* Destination autocomplete dropdown anchored below input card so controls stay unobstructed */}
+        {activeField === 'dest' && destSuggestions.length > 0 && (
+          <div
+            style={{
+              position: 'absolute',
+              left: 0,
+              right: 0,
+              top: '100%',
+              marginTop: 6,
+              zIndex: 95,
+              background: 'var(--gq-module)',
+              border: '1px solid var(--gq-outline)',
+              borderRadius: 'var(--gq-radius)',
+              maxHeight: 220,
+              overflowY: 'auto',
+            }}
+          >
+            {destSuggestions.map((cand) => (
+              <button
+                key={cand.id}
+                type="button"
+                data-plan-suggestion={cand.name_en}
+                onClick={() => {
+                  setDestPlace(cand);
+                  setDestText(pickText(cand.name_en, cand.name_tc, lang));
+                  setActiveField(null);
+                }}
+                className="gq-interactive"
+                style={{
+                  width: '100%',
+                  border: 'none',
+                  borderBottom: '1px solid var(--gq-hairline)',
+                  background: 'transparent',
+                  padding: '9px 12px',
+                  textAlign: 'left',
+                  color: 'var(--gq-ink)',
+                }}
+              >
+                <div style={{ fontSize: 14, fontWeight: 400 }}>{pickText(cand.name_en, cand.name_tc, lang)}</div>
+                {cand.sub_en && <div style={{ fontSize: 12, color: 'var(--gq-secondary)' }}>{pickText(cand.sub_en, cand.sub_tc, lang)}</div>}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Mini map inside whole-page scroll with touch-action: pan-y */}
@@ -959,10 +1132,23 @@ export const PlanView: React.FC<PlanViewProps> = ({
       )}
 
       {/* Live-ETA-ranked multi-modal results */}
-      <div data-plan-results="true" style={{ padding: '0 20px', display: 'flex', flexDirection: 'column', gap: 12 }}>
-        {plans.length === 0 ? (
+      <div
+        ref={resultsRef}
+        data-plan-results="true"
+        style={{ padding: '0 20px', display: 'flex', flexDirection: 'column', gap: 12 }}
+      >
+        {isPlanning && plans.length === 0 ? (
+          <div style={{ padding: '8px 4px', display: 'flex', alignItems: 'center', gap: 8, color: 'var(--gq-secondary)' }}>
+            <AsteriskIcon size={14} />
+            <span style={{ fontSize: 14 }}>{c.planSearching}</span>
+          </div>
+        ) : planError ? (
+          <p style={{ padding: '8px 4px', margin: 0, fontSize: 14, color: 'var(--gq-ink)' }}>
+            {planError}
+          </p>
+        ) : plans.length === 0 ? (
           <p style={{ padding: '8px 4px', margin: 0, fontSize: 14, color: 'var(--gq-secondary)' }}>
-            {c.planNoResults}
+            {origPlace && destPlace ? c.planNoRouteFound : c.planNoResults}
           </p>
         ) : (
           plans.map((it) => {

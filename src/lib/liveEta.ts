@@ -192,7 +192,9 @@ export async function fetchMtrStationEta(line: string, stationCode: string, stor
     status?: number;
     isdelay?: string;
     data?: Record<string, { UP?: Record<string, unknown>[]; DOWN?: Record<string, unknown>[] }>;
-  }>(`${MTR_BASE}?line=${encodeURIComponent(line)}&sta=${encodeURIComponent(stationCode)}&lang=EN`);
+  }>(`${MTR_BASE}?line=${encodeURIComponent(line)}&sta=${encodeURIComponent(stationCode)}&lang=EN`, {
+    useProxy: !isStandaloneEdition(),
+  });
   const key = `${line}-${stationCode}`;
   const block = data?.data?.[key];
   if (!block) return [];
@@ -223,7 +225,7 @@ export async function fetchMtrStationEta(line: string, stationCode: string, stor
 export async function fetchLrtStationEta(stationId: number, routeFilter?: string): Promise<EtaEntry[]> {
   const data = await fetchExternalJson<{
     platform_list?: { platform_id: number; route_list?: Record<string, unknown>[] }[];
-  }>(`${LRT_BASE}?station_id=${stationId}&with_special=1`);
+  }>(`${LRT_BASE}?station_id=${stationId}&with_special=1`, { useProxy: !isStandaloneEdition() });
   const out: EtaEntry[] = [];
   for (const p of data?.platform_list || []) {
     for (const r of p.route_list || []) {

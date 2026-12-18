@@ -1590,51 +1590,72 @@ async function searchAnyTripRoutes(cityId, q) {
 
 async function getAnyTripStopsAndRouteStops(cityId, externalTripId, externalLineId) {
   const region = cityId === 'mel' ? 'au3' : 'au2';
-  let tripId = externalTripId;
-  if (!tripId && externalLineId) {
+  const candidateTripIds = [];
+  if (externalTripId) candidateTripIds.push(externalTripId);
+
+  if (candidateTripIds.length === 0 && externalLineId) {
+    const collectCandidates = (res) => {
+      const tis = res?.response?.tripInstances || [];
+      const ids = [];
+      for (const ti of tis) {
+        const tid = ti?.tripInstance?.trip?.id || ti?.trip?.id || '';
+        if (tid && !ids.includes(tid)) ids.push(tid);
+      }
+      if (ids.length <= 3) return ids;
+      return [ids[0], ids[Math.floor(ids.length / 2)], ids[ids.length - 1]].filter(
+        (v, i, a) => a.indexOf(v) === i
+      );
+    };
+
     const rd = await fetchJsonRaw(
       `https://anytrip.com.au/api/v3/region/${region}/route/${encodeURIComponent(externalLineId)}`
     ).catch(() => null);
-    const extractTripId = (res) => {
-      const tis = res?.response?.tripInstances || [];
-      const first = tis[0];
-      return first?.tripInstance?.trip?.id || first?.trip?.id || '';
-    };
-    tripId = extractTripId(rd);
-    if (!tripId && Array.isArray(rd?.response?.validDates)) {
+    candidateTripIds.push(...collectCandidates(rd));
+
+    if (candidateTripIds.length === 0 && Array.isArray(rd?.response?.validDates)) {
       const selDate = String(rd.response.selectedDate || '');
-      const altDates = rd.response.validDates.filter((d) => String(d) !== selDate).slice(0, 2);
+      const altDates = rd.response.validDates.filter((d) => String(d) !== selDate).slice(0, 4);
       for (const d of altDates) {
         const rdAlt = await fetchJsonRaw(
           `https://anytrip.com.au/api/v3/region/${region}/route/${encodeURIComponent(externalLineId)}?date=${encodeURIComponent(d)}`
         ).catch(() => null);
-        tripId = extractTripId(rdAlt);
-        if (tripId) break;
+        candidateTripIds.push(...collectCandidates(rdAlt));
+        if (candidateTripIds.length > 0) break;
       }
     }
   }
-  if (!tripId) return { stops: [] };
+  if (candidateTripIds.length === 0) return { stops: [] };
 
-  const d = await fetchJsonRaw(
-    `https://anytrip.com.au/api/v3/region/${region}/trip/${encodeURIComponent(tripId)}`
+  const patterns = await Promise.all(
+    candidateTripIds.slice(0, 3).map(async (tid) => {
+      const d = await fetchJsonRaw(
+        `https://anytrip.com.au/api/v3/region/${region}/trip/${encodeURIComponent(tid)}`
+      ).catch(() => null);
+      const stops = [];
+      for (const item of d?.response?.pattern || []) {
+        const sp = item.stop;
+        const lat = Number(sp?.coordinates?.lat);
+        const lng = Number(sp?.coordinates?.lon);
+        if (!sp || !Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+        const nm = String(sp.name?.station_name || sp.fullName || sp.id);
+        stops.push({
+          id: String(sp.id),
+          code: sp.code || sp.id,
+          name_en: nm,
+          name_tc: nm,
+          lat,
+          lng,
+        });
+      }
+      return stops;
+    })
   );
-  const stops = [];
-  for (const item of d?.response?.pattern || []) {
-    const sp = item.stop;
-    const lat = Number(sp?.coordinates?.lat);
-    const lng = Number(sp?.coordinates?.lon);
-    if (!sp || !Number.isFinite(lat) || !Number.isFinite(lng)) continue;
-    const nm = String(sp.name?.station_name || sp.fullName || sp.id);
-    stops.push({
-      id: String(sp.id),
-      code: sp.code || sp.id,
-      name_en: nm,
-      name_tc: nm,
-      lat,
-      lng,
-    });
+
+  let bestStops = [];
+  for (const stops of patterns) {
+    if (stops.length > bestStops.length) bestStops = stops;
   }
-  return { stops };
+  return { stops: bestStops };
 }
 
 async function getAnyTripStopEta(cityId, stopId, routeFilter) {

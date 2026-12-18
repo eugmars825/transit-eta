@@ -26,12 +26,12 @@ function modeForOp(op: OperatorCode, cityMode?: PlannerModeFilter): PlannerModeF
   return 'bus';
 }
 
-/** Unified autocomplete across bundled/city stops/stations + OSM Nominatim/Photon scoped to active city */
-export async function searchPlaces(
+/** Instant synchronous autocomplete across local stops, stations, and quick corridor landmarks. */
+export function searchLocalPlaces(
   store: ReferenceStore,
   query: string,
   cityId: CityId = 'hk'
-): Promise<PlaceCandidate[]> {
+): PlaceCandidate[] {
   const cityCfg = CITY_BY_ID[cityId] || CITY_BY_ID.hk;
   const q = query.trim();
   if (!q) return [];
@@ -39,7 +39,7 @@ export async function searchPlaces(
   const out: PlaceCandidate[] = [];
   const seen = new Set<string>();
 
-  // 1. MTR stations first (most prominent hubs)
+  // 1. MTR / core rail stations first
   for (const st of Object.values(store.mtrStations)) {
     if (st.lat == null || st.lng == null) continue;
     if (
@@ -65,11 +65,26 @@ export async function searchPlaces(
     if (out.length >= 6) break;
   }
 
-  // 2. Physical bus/rail/tram/ferry stops
+  // 2. City quick-corridor hubs & default origin
+  const hubCands: PlaceCandidate[] = [cityCfg.defaultOrig];
+  for (const qc of cityCfg.quickCorridors) {
+    hubCands.push(qc.orig, qc.dest);
+  }
+  for (const hc of hubCands) {
+    if (out.length >= 10) break;
+    if (hc.name_en.toLowerCase().includes(low) || hc.name_tc.toLowerCase().includes(low)) {
+      const k = `hub:${hc.name_en.toLowerCase()}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push(hc);
+    }
+  }
+
+  // 3. Physical stops across city
   for (const ps of store.physicalStops) {
     if (out.length >= 12) break;
     if (ps.name_en.toLowerCase().includes(low) || ps.name_tc.toLowerCase().includes(low)) {
-      const k = `ps:${ps.name_en}`;
+      const k = `ps:${ps.name_en.toLowerCase()}`;
       if (seen.has(k)) continue;
       seen.add(k);
       out.push({
@@ -85,7 +100,46 @@ export async function searchPlaces(
     }
   }
 
-  // 3. OSM Nominatim scoped to city (fallback Photon)
+  // 4. Fallback scan of allStopsById for non-HK or sparse physicalStops
+  if (out.length < 10) {
+    for (const st of store.allStopsById.values()) {
+      if (out.length >= 12) break;
+      if (!Number.isFinite(st.lat) || !Number.isFinite(st.lng)) continue;
+      if (st.name_en.toLowerCase().includes(low) || st.name_tc.toLowerCase().includes(low)) {
+        const k = `ps:${st.name_en.toLowerCase()}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        out.push({
+          id: st.id,
+          name_en: st.name_en,
+          name_tc: st.name_tc || st.name_en,
+          sub_en: cityCfg.name_en,
+          sub_tc: cityCfg.name_tc,
+          lat: st.lat,
+          lng: st.lng,
+          source: 'stop',
+        });
+      }
+    }
+  }
+
+  return out.slice(0, 14);
+}
+
+/** Unified autocomplete across bundled/city stops/stations + fast OSM Nominatim/Photon scoped to active city */
+export async function searchPlaces(
+  store: ReferenceStore,
+  query: string,
+  cityId: CityId = 'hk'
+): Promise<PlaceCandidate[]> {
+  const cityCfg = CITY_BY_ID[cityId] || CITY_BY_ID.hk;
+  const q = query.trim();
+  if (!q) return [];
+  const out = searchLocalPlaces(store, q, cityId);
+  const seen = new Set(out.map((c) => `${c.name_en.toLowerCase()}:${c.lat.toFixed(3)},${c.lng.toFixed(3)}`));
+
+  // OSM Nominatim scoped to city with short 2.5s timeout (fast Photon fallback only if needed)
+  let nomOk = false;
   try {
     const params = new URLSearchParams({
       q,
@@ -98,24 +152,20 @@ export async function searchPlaces(
     });
     const nom = await fetchExternalJson<Record<string, unknown>[]>(
       `https://nominatim.openstreetmap.org/search?${params.toString()}`,
-      { useProxy: false }
-    ).catch(() =>
-      fetchExternalJson<Record<string, unknown>[]>(
-        `https://nominatim.openstreetmap.org/search?${params.toString()}`,
-        { useProxy: true }
-      )
+      { useProxy: false, timeoutMs: 2500 }
     );
+    nomOk = true;
     for (const d of nom || []) {
       const lat = Number(d.lat);
       const lng = Number(d.lon);
       if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
       const dn = String(d.display_name || '');
       const first = dn.split(',')[0].trim();
-      const k = `osm:${first}:${lat.toFixed(3)},${lng.toFixed(3)}`;
+      const k = `${first.toLowerCase()}:${lat.toFixed(3)},${lng.toFixed(3)}`;
       if (seen.has(k)) continue;
       seen.add(k);
       out.push({
-        id: k,
+        id: `osm:${first}:${lat.toFixed(3)},${lng.toFixed(3)}`,
         name_en: cityId === 'hk' ? sanitizeEnDisplay(first, cityCfg.name_en) : first,
         name_tc: first,
         sub_en: cityId === 'hk' ? sanitizeEnDisplay(dn.split(',').slice(1, 3).join(', '), cityCfg.name_en) : dn.split(',').slice(1, 3).join(', '),
@@ -126,15 +176,23 @@ export async function searchPlaces(
       });
     }
   } catch {
-    // Fallback Photon
+    nomOk = false;
+  }
+
+  if (!nomOk && out.length < 4) {
     try {
       const pUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&lat=${cityCfg.center.lat}&lon=${cityCfg.center.lng}&limit=5`;
-      const ph = await fetchExternalJson<{ features?: { geometry: { coordinates: [number, number] }; properties: Record<string, string> }[] }>(pUrl);
+      const ph = await fetchExternalJson<{
+        features?: { geometry: { coordinates: [number, number] }; properties: Record<string, string> }[];
+      }>(pUrl, { timeoutMs: 2200 });
       const b = cityCfg.bounds;
       for (const f of ph?.features || []) {
         const [lng, lat] = f.geometry.coordinates;
         if (lat < b.minLat || lat > b.maxLat || lng < b.minLng || lng > b.maxLng) continue;
         const nm = f.properties.name || q;
+        const k = `${nm.toLowerCase()}:${lat.toFixed(3)},${lng.toFixed(3)}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
         out.push({
           id: `ph:${nm}:${lat.toFixed(3)}`,
           name_en: cityId === 'hk' ? sanitizeEnDisplay(nm, cityCfg.name_en) : nm,
@@ -273,8 +331,6 @@ export function computeMultiModalPlans(
   }
 ): PlanItinerary[] {
   const { origLat, origLng, destLat, destLng, allowedModes, sortBy } = params;
-  const results: PlanItinerary[] = [];
-  const seenSig = new Set<string>();
 
   const buildLegFromRoute = (
     r: TransitRoute,
@@ -318,235 +374,291 @@ export function computeMultiModalPlans(
     };
   };
 
-  // Candidate routes near origin (<=750m) & destination (<=750m)
-  const origRouteHits = new Map<string, { idx: number; dist: number }>();
-  const destRouteHits = new Map<string, { idx: number; dist: number }>();
+  const runPass = (walkLimitM: number): PlanItinerary[] => {
+    const passResults: PlanItinerary[] = [];
+    const seenSig = new Set<string>();
 
-  for (const r of store.routes) {
-    if (r.operator === 'MTR' || r.operator === 'RMB') continue;
-    const cityMode = r.cityMode && r.cityMode !== 'recent' && r.cityMode !== 'all' ? (r.cityMode as PlannerModeFilter) : undefined;
-    const m = modeForOp(r.operator, cityMode);
-    if (!allowedModes.has(m)) continue;
-    const maxR = r.operator === 'FERRY' ? 1100 : 720;
-    let bestO: { idx: number; dist: number } | null = null;
-    let bestD: { idx: number; dist: number } | null = null;
-    for (let i = 0; i < r.stops.length; i++) {
-      const st = getStopCoordOnRoute(store, r, r.stops[i]);
-      if (!st) continue;
-      const doM = havMeters(origLat, origLng, st.lat, st.lng);
-      if (doM <= maxR && (!bestO || doM < bestO.dist)) bestO = { idx: i, dist: doM };
-      const ddM = havMeters(destLat, destLng, st.lat, st.lng);
-      if (ddM <= maxR && (!bestD || ddM < bestD.dist)) bestD = { idx: i, dist: ddM };
-    }
-    if (bestO) origRouteHits.set(r.id, bestO);
-    if (bestD) destRouteHits.set(r.id, bestD);
-  }
+    // Candidate routes near origin & destination
+    const origRouteHits = new Map<string, { idx: number; dist: number; prio: number }>();
+    const destRouteHits = new Map<string, { idx: number; dist: number; prio: number }>();
 
-  // 1. Direct single-route options across Bus, Minibus, LRT, Tram, Ferry
-  for (const [rid, oHit] of origRouteHits.entries()) {
-    const dHit = destRouteHits.get(rid);
-    if (!dHit || dHit.idx <= oHit.idx) continue;
-    const r = store.routesById.get(rid);
-    if (!r) continue;
-    const leg = buildLegFromRoute(r, oHit.idx, dHit.idx);
-    if (!leg) continue;
-    const walkM = Math.round(oHit.dist + dHit.dist);
-    const walkMin = Math.max(1, Math.round(walkM / WALK_M_PER_MIN));
-    const sig = `D:${r.route}:${leg.fromStopId}->${leg.toStopId}`;
-    if (seenSig.has(sig)) continue;
-    seenSig.add(sig);
-    results.push({
-      id: sig,
-      legs: [leg],
-      totalMinutes: leg.minutes + walkMin,
-      walkMeters: walkM,
-      transfers: 0,
-      totalFare: leg.fare ?? null,
-      firstEtaMinutes: null,
-    });
-  }
-
-  // Nearest MTR stations to origin & destination (<= 1100m)
-  const mtrNearOrig = Object.values(store.mtrStations)
-    .filter((s) => s.lat != null && s.lng != null)
-    .map((s) => ({ s, dist: havMeters(origLat, origLng, s.lat!, s.lng!) }))
-    .filter((x) => x.dist <= 1100)
-    .sort((a, b) => a.dist - b.dist)
-    .slice(0, 3);
-
-  const mtrNearDest = Object.values(store.mtrStations)
-    .filter((s) => s.lat != null && s.lng != null)
-    .map((s) => ({ s, dist: havMeters(destLat, destLng, s.lat!, s.lng!) }))
-    .filter((x) => x.dist <= 1100)
-    .sort((a, b) => a.dist - b.dist)
-    .slice(0, 3);
-
-  // 2. Direct / Multi-line MTR journeys (MTR or MTR -> MTR)
-  if (allowedModes.has('mtr')) {
-    for (const oMtr of mtrNearOrig) {
-      for (const dMtr of mtrNearDest) {
-        if (oMtr.s.code === dMtr.s.code) continue;
-        const mtrLegs = findMtrChain(store, oMtr.s.code, dMtr.s.code);
-        if (!mtrLegs || mtrLegs.length === 0) continue;
-        const rideMin = mtrLegs.reduce((acc, l) => acc + l.minutes, 0) + (mtrLegs.length - 1) * 3;
-        const walkM = Math.round(oMtr.dist + dMtr.dist);
-        const totalMin = rideMin + Math.round(walkM / WALK_M_PER_MIN);
-        const sig = `MTR:${mtrLegs.map((l) => `${l.route}:${l.fromStopId}-${l.toStopId}`).join('>')}`;
-        if (seenSig.has(sig)) continue;
-        seenSig.add(sig);
-        results.push({
-          id: sig,
-          legs: mtrLegs,
-          totalMinutes: totalMin,
-          walkMeters: walkM,
-          transfers: Math.max(0, mtrLegs.length - 1),
-          totalFare: null,
-          firstEtaMinutes: null,
-        });
+    for (const r of store.routes) {
+      if (r.operator === 'MTR' || r.operator === 'RMB') continue;
+      const cityMode =
+        r.cityMode && r.cityMode !== 'recent' && r.cityMode !== 'all'
+          ? (r.cityMode as PlannerModeFilter)
+          : undefined;
+      const m = modeForOp(r.operator, cityMode);
+      if (!allowedModes.has(m)) continue;
+      const maxR =
+        r.operator === 'FERRY' || m === 'ferry'
+          ? Math.max(walkLimitM, 1200)
+          : m === 'mtr'
+          ? Math.max(walkLimitM, 1000)
+          : walkLimitM;
+      const prio = m === 'mtr' ? 0 : m === 'tram' || m === 'lrt' ? 1 : m === 'ferry' ? 2 : 3;
+      let bestO: { idx: number; dist: number; prio: number } | null = null;
+      let bestD: { idx: number; dist: number; prio: number } | null = null;
+      for (let i = 0; i < r.stops.length; i++) {
+        const st = getStopCoordOnRoute(store, r, r.stops[i]);
+        if (!st) continue;
+        const doM = havMeters(origLat, origLng, st.lat, st.lng);
+        if (doM <= maxR && (!bestO || doM < bestO.dist)) bestO = { idx: i, dist: doM, prio };
+        const ddM = havMeters(destLat, destLng, st.lat, st.lng);
+        if (ddM <= maxR && (!bestD || ddM < bestD.dist)) bestD = { idx: i, dist: ddM, prio };
       }
+      if (bestO) origRouteHits.set(r.id, bestO);
+      if (bestD) destRouteHits.set(r.id, bestD);
     }
-  }
 
-  // 3. Chained Bus/Minibus/LRT/Tram -> MTR -> MTR (supports 2+ rail hops!)
-  if (allowedModes.has('mtr') && mtrNearDest.length > 0) {
-    const destMtr = mtrNearDest[0];
-    const allMtrList = Object.values(store.mtrStations).filter((s) => s.lat != null && s.lng != null);
-    let busToMtrCount = 0;
+    // 1. Direct single-route options across Bus, Minibus, LRT, Tram, Ferry, and international rail
     for (const [rid, oHit] of origRouteHits.entries()) {
-      if (busToMtrCount >= 18) break;
+      const dHit = destRouteHits.get(rid);
+      if (!dHit || dHit.idx <= oHit.idx) continue;
       const r = store.routesById.get(rid);
       if (!r) continue;
-      // Check downstream stops on route r that lie within 280m of any MTR station
-      let bestTransfer: { stopIdx: number; mtrCode: string; xferDist: number } | null = null;
-      for (let i = oHit.idx + 1; i < r.stops.length; i++) {
-        const st = getStopCoordOnRoute(store, r, r.stops[i]);
-        if (!st) continue;
-        for (const ms of allMtrList) {
-          if (ms.code === destMtr.s.code) continue;
-          const d = havMeters(st.lat, st.lng, ms.lat!, ms.lng!);
-          if (d <= 260 && (!bestTransfer || d < bestTransfer.xferDist)) {
-            bestTransfer = { stopIdx: i, mtrCode: ms.code, xferDist: d };
-          }
-        }
-        if (bestTransfer && bestTransfer.xferDist < 110) break;
-      }
-      if (!bestTransfer) continue;
-      const firstLeg = buildLegFromRoute(r, oHit.idx, bestTransfer.stopIdx);
-      if (!firstLeg) continue;
-      const mtrLegs = findMtrChain(store, bestTransfer.mtrCode, destMtr.s.code);
-      if (!mtrLegs || mtrLegs.length === 0) continue;
-
-      const legs = [firstLeg, ...mtrLegs];
-      const walkM = Math.round(oHit.dist + bestTransfer.xferDist + destMtr.dist);
-      const rideMin = legs.reduce((acc, l) => acc + l.minutes, 0) + legs.length * 3;
-      const sig = `BM:${r.route}>${mtrLegs.map((l) => l.route).join('>')}:${destMtr.s.code}`;
+      const leg = buildLegFromRoute(r, oHit.idx, dHit.idx);
+      if (!leg) continue;
+      const walkM = Math.round(oHit.dist + dHit.dist);
+      const walkMin = Math.max(1, Math.round(walkM / WALK_M_PER_MIN));
+      const sig = `D:${r.route}:${leg.fromStopId}->${leg.toStopId}`;
       if (seenSig.has(sig)) continue;
       seenSig.add(sig);
-      busToMtrCount++;
-      results.push({
+      passResults.push({
         id: sig,
-        legs,
-        totalMinutes: rideMin + Math.round(walkM / WALK_M_PER_MIN),
+        legs: [leg],
+        totalMinutes: leg.minutes + walkMin,
         walkMeters: walkM,
-        transfers: legs.length - 1,
-        totalFare: firstLeg.fare ?? null,
+        transfers: 0,
+        totalFare: leg.fare ?? null,
         firstEtaMinutes: null,
       });
     }
-  }
 
-  // 4. Chained MTR (-> MTR) -> Bus/Minibus/LRT/Tram
-  if (allowedModes.has('mtr') && mtrNearOrig.length > 0) {
-    const origMtr = mtrNearOrig[0];
-    const allMtrList = Object.values(store.mtrStations).filter((s) => s.lat != null && s.lng != null);
-    let mtrToBusCount = 0;
-    for (const [rid, dHit] of destRouteHits.entries()) {
-      if (mtrToBusCount >= 14) break;
-      const r = store.routesById.get(rid);
-      if (!r) continue;
-      let bestBoard: { stopIdx: number; mtrCode: string; xferDist: number } | null = null;
-      for (let i = 0; i < dHit.idx; i++) {
-        const st = getStopCoordOnRoute(store, r, r.stops[i]);
-        if (!st) continue;
-        for (const ms of allMtrList) {
-          if (ms.code === origMtr.s.code) continue;
-          const d = havMeters(st.lat, st.lng, ms.lat!, ms.lng!);
-          if (d <= 260 && (!bestBoard || d < bestBoard.xferDist)) {
-            bestBoard = { stopIdx: i, mtrCode: ms.code, xferDist: d };
-          }
+    // Nearest HK MTR stations to origin & destination (<= 1100m)
+    const mtrNearOrig = Object.values(store.mtrStations)
+      .filter((s) => s.lat != null && s.lng != null)
+      .map((s) => ({ s, dist: havMeters(origLat, origLng, s.lat!, s.lng!) }))
+      .filter((x) => x.dist <= 1100)
+      .sort((a, b) => a.dist - b.dist)
+      .slice(0, 3);
+
+    const mtrNearDest = Object.values(store.mtrStations)
+      .filter((s) => s.lat != null && s.lng != null)
+      .map((s) => ({ s, dist: havMeters(destLat, destLng, s.lat!, s.lng!) }))
+      .filter((x) => x.dist <= 1100)
+      .sort((a, b) => a.dist - b.dist)
+      .slice(0, 3);
+
+    // 2. Direct / Multi-line HK MTR journeys (MTR or MTR -> MTR)
+    if (allowedModes.has('mtr')) {
+      for (const oMtr of mtrNearOrig) {
+        for (const dMtr of mtrNearDest) {
+          if (oMtr.s.code === dMtr.s.code) continue;
+          const mtrLegs = findMtrChain(store, oMtr.s.code, dMtr.s.code);
+          if (!mtrLegs || mtrLegs.length === 0) continue;
+          const rideMin = mtrLegs.reduce((acc, l) => acc + l.minutes, 0) + (mtrLegs.length - 1) * 3;
+          const walkM = Math.round(oMtr.dist + dMtr.dist);
+          const totalMin = rideMin + Math.round(walkM / WALK_M_PER_MIN);
+          const sig = `MTR:${mtrLegs.map((l) => `${l.route}:${l.fromStopId}-${l.toStopId}`).join('>')}`;
+          if (seenSig.has(sig)) continue;
+          seenSig.add(sig);
+          passResults.push({
+            id: sig,
+            legs: mtrLegs,
+            totalMinutes: totalMin,
+            walkMeters: walkM,
+            transfers: Math.max(0, mtrLegs.length - 1),
+            totalFare: null,
+            firstEtaMinutes: null,
+          });
         }
       }
-      if (!bestBoard) continue;
-      const mtrLegs = findMtrChain(store, origMtr.s.code, bestBoard.mtrCode);
-      if (!mtrLegs || mtrLegs.length === 0) continue;
-      const lastLeg = buildLegFromRoute(r, bestBoard.stopIdx, dHit.idx);
-      if (!lastLeg) continue;
-
-      const legs = [...mtrLegs, lastLeg];
-      const walkM = Math.round(origMtr.dist + bestBoard.xferDist + dHit.dist);
-      const rideMin = legs.reduce((acc, l) => acc + l.minutes, 0) + legs.length * 3;
-      const sig = `MB:${mtrLegs.map((l) => l.route).join('>')}>${r.route}`;
-      if (seenSig.has(sig)) continue;
-      seenSig.add(sig);
-      mtrToBusCount++;
-      results.push({
-        id: sig,
-        legs,
-        totalMinutes: rideMin + Math.round(walkM / WALK_M_PER_MIN),
-        walkMeters: walkM,
-        transfers: legs.length - 1,
-        totalFare: lastLeg.fare ?? null,
-        firstEtaMinutes: null,
-      });
     }
-  }
 
-  // 5. 1-Transfer Bus/Minibus -> Bus/Minibus when direct options are sparse
-  if (results.filter((r) => r.transfers === 0).length < 4) {
-    const origSample = Array.from(origRouteHits.entries()).slice(0, 14);
-    const destSample = Array.from(destRouteHits.entries()).slice(0, 14);
-    let xferCount = 0;
-    for (const [rid1, oHit] of origSample) {
-      if (xferCount >= 10) break;
-      const r1 = store.routesById.get(rid1);
-      if (!r1) continue;
-      for (const [rid2, dHit] of destSample) {
-        if (rid1 === rid2) continue;
-        const r2 = store.routesById.get(rid2);
-        if (!r2) continue;
-        let match: { i1: number; i2: number; dist: number } | null = null;
-        for (let i1 = oHit.idx + 1; i1 < r1.stops.length; i1 += 2) {
-          const s1 = getStopCoordOnRoute(store, r1, r1.stops[i1]);
-          if (!s1) continue;
-          for (let i2 = 0; i2 < dHit.idx; i2 += 2) {
-            const s2 = getStopCoordOnRoute(store, r2, r2.stops[i2]);
-            if (!s2) continue;
-            const d = havMeters(s1.lat, s1.lng, s2.lat, s2.lng);
-            if (d <= 220 && (!match || d < match.dist)) {
-              match = { i1, i2, dist: d };
+    // 3. Chained Bus/Minibus/LRT/Tram -> MTR -> MTR (supports 2+ rail hops!)
+    if (allowedModes.has('mtr') && mtrNearDest.length > 0) {
+      const destMtr = mtrNearDest[0];
+      const allMtrList = Object.values(store.mtrStations).filter((s) => s.lat != null && s.lng != null);
+      let busToMtrCount = 0;
+      for (const [rid, oHit] of origRouteHits.entries()) {
+        if (busToMtrCount >= 18) break;
+        const r = store.routesById.get(rid);
+        if (!r) continue;
+        let bestTransfer: { stopIdx: number; mtrCode: string; xferDist: number } | null = null;
+        for (let i = oHit.idx + 1; i < r.stops.length; i++) {
+          const st = getStopCoordOnRoute(store, r, r.stops[i]);
+          if (!st) continue;
+          for (const ms of allMtrList) {
+            if (ms.code === destMtr.s.code) continue;
+            const d = havMeters(st.lat, st.lng, ms.lat!, ms.lng!);
+            if (d <= 260 && (!bestTransfer || d < bestTransfer.xferDist)) {
+              bestTransfer = { stopIdx: i, mtrCode: ms.code, xferDist: d };
             }
           }
-          if (match && match.dist < 80) break;
+          if (bestTransfer && bestTransfer.xferDist < 110) break;
         }
-        if (!match) continue;
-        const l1 = buildLegFromRoute(r1, oHit.idx, match.i1);
-        const l2 = buildLegFromRoute(r2, match.i2, dHit.idx);
-        if (!l1 || !l2) continue;
-        const walkM = Math.round(oHit.dist + match.dist + dHit.dist);
-        const sig = `BB:${r1.route}>${r2.route}`;
+        if (!bestTransfer) continue;
+        const firstLeg = buildLegFromRoute(r, oHit.idx, bestTransfer.stopIdx);
+        if (!firstLeg) continue;
+        const mtrLegs = findMtrChain(store, bestTransfer.mtrCode, destMtr.s.code);
+        if (!mtrLegs || mtrLegs.length === 0) continue;
+
+        const legs = [firstLeg, ...mtrLegs];
+        const walkM = Math.round(oHit.dist + bestTransfer.xferDist + destMtr.dist);
+        const rideMin = legs.reduce((acc, l) => acc + l.minutes, 0) + legs.length * 3;
+        const sig = `BM:${r.route}>${mtrLegs.map((l) => l.route).join('>')}:${destMtr.s.code}`;
         if (seenSig.has(sig)) continue;
         seenSig.add(sig);
-        xferCount++;
-        results.push({
+        busToMtrCount++;
+        passResults.push({
           id: sig,
-          legs: [l1, l2],
-          totalMinutes: l1.minutes + l2.minutes + 5 + Math.round(walkM / WALK_M_PER_MIN),
+          legs,
+          totalMinutes: rideMin + Math.round(walkM / WALK_M_PER_MIN),
           walkMeters: walkM,
-          transfers: 1,
-          totalFare: l1.fare != null && l2.fare != null ? Number((l1.fare + l2.fare).toFixed(1)) : l1.fare ?? l2.fare ?? null,
+          transfers: legs.length - 1,
+          totalFare: firstLeg.fare ?? null,
           firstEtaMinutes: null,
         });
       }
+    }
+
+    // 4. Chained MTR (-> MTR) -> Bus/Minibus/LRT/Tram
+    if (allowedModes.has('mtr') && mtrNearOrig.length > 0) {
+      const origMtr = mtrNearOrig[0];
+      const allMtrList = Object.values(store.mtrStations).filter((s) => s.lat != null && s.lng != null);
+      let mtrToBusCount = 0;
+      for (const [rid, dHit] of destRouteHits.entries()) {
+        if (mtrToBusCount >= 14) break;
+        const r = store.routesById.get(rid);
+        if (!r) continue;
+        let bestBoard: { stopIdx: number; mtrCode: string; xferDist: number } | null = null;
+        for (let i = 0; i < dHit.idx; i++) {
+          const st = getStopCoordOnRoute(store, r, r.stops[i]);
+          if (!st) continue;
+          for (const ms of allMtrList) {
+            if (ms.code === origMtr.s.code) continue;
+            const d = havMeters(st.lat, st.lng, ms.lat!, ms.lng!);
+            if (d <= 260 && (!bestBoard || d < bestBoard.xferDist)) {
+              bestBoard = { stopIdx: i, mtrCode: ms.code, xferDist: d };
+            }
+          }
+        }
+        if (!bestBoard) continue;
+        const mtrLegs = findMtrChain(store, origMtr.s.code, bestBoard.mtrCode);
+        if (!mtrLegs || mtrLegs.length === 0) continue;
+        const lastLeg = buildLegFromRoute(r, bestBoard.stopIdx, dHit.idx);
+        if (!lastLeg) continue;
+
+        const legs = [...mtrLegs, lastLeg];
+        const walkM = Math.round(origMtr.dist + bestBoard.xferDist + dHit.dist);
+        const rideMin = legs.reduce((acc, l) => acc + l.minutes, 0) + legs.length * 3;
+        const sig = `MB:${mtrLegs.map((l) => l.route).join('>')}>${r.route}`;
+        if (seenSig.has(sig)) continue;
+        seenSig.add(sig);
+        mtrToBusCount++;
+        passResults.push({
+          id: sig,
+          legs,
+          totalMinutes: rideMin + Math.round(walkM / WALK_M_PER_MIN),
+          walkMeters: walkM,
+          transfers: legs.length - 1,
+          totalFare: lastLeg.fare ?? null,
+          firstEtaMinutes: null,
+        });
+      }
+    }
+
+    // 5. 1-Transfer Route1 -> Route2 (rail prioritized; exact stop scan for lines <= 45 stops)
+    if (passResults.filter((r) => r.transfers === 0).length < 4) {
+      const sortHit = (a: [string, { dist: number; prio: number }], b: [string, { dist: number; prio: number }]) =>
+        a[1].prio !== b[1].prio ? a[1].prio - b[1].prio : a[1].dist - b[1].dist;
+      const origSample = Array.from(origRouteHits.entries()).sort(sortHit).slice(0, 36);
+      const destSample = Array.from(destRouteHits.entries()).sort(sortHit).slice(0, 36);
+      let xferCount = 0;
+      for (const [rid1, oHit] of origSample) {
+        if (xferCount >= 12) break;
+        const r1 = store.routesById.get(rid1);
+        if (!r1) continue;
+        const step1 = r1.stops.length <= 45 ? 1 : 2;
+        for (const [rid2, dHit] of destSample) {
+          if (rid1 === rid2) continue;
+          const r2 = store.routesById.get(rid2);
+          if (!r2) continue;
+          const step2 = r2.stops.length <= 45 ? 1 : 2;
+          let match: { i1: number; i2: number; dist: number } | null = null;
+          for (let i1 = oHit.idx + 1; i1 < r1.stops.length; i1 += step1) {
+            const s1 = getStopCoordOnRoute(store, r1, r1.stops[i1]);
+            if (!s1) continue;
+            for (let i2 = 0; i2 < dHit.idx; i2 += step2) {
+              const s2 = getStopCoordOnRoute(store, r2, r2.stops[i2]);
+              if (!s2) continue;
+              const d = havMeters(s1.lat, s1.lng, s2.lat, s2.lng);
+              if (d <= 320 && (!match || d < match.dist)) {
+                match = { i1, i2, dist: d };
+              }
+            }
+            if (match && match.dist < 90) break;
+          }
+          if (!match) continue;
+          const l1 = buildLegFromRoute(r1, oHit.idx, match.i1);
+          const l2 = buildLegFromRoute(r2, match.i2, dHit.idx);
+          if (!l1 || !l2) continue;
+          const walkM = Math.round(oHit.dist + match.dist + dHit.dist);
+          const sig = `BB:${r1.route}>${r2.route}`;
+          if (seenSig.has(sig)) continue;
+          seenSig.add(sig);
+          xferCount++;
+          passResults.push({
+            id: sig,
+            legs: [l1, l2],
+            totalMinutes: l1.minutes + l2.minutes + 5 + Math.round(walkM / WALK_M_PER_MIN),
+            walkMeters: walkM,
+            transfers: 1,
+            totalFare: l1.fare != null && l2.fare != null ? Number((l1.fare + l2.fare).toFixed(1)) : l1.fare ?? l2.fare ?? null,
+            firstEtaMinutes: null,
+          });
+        }
+      }
+    }
+
+    return passResults;
+  };
+
+  let results = runPass(720);
+  if (results.length === 0) {
+    results = runPass(1500);
+  }
+  if (results.length === 0) {
+    const directDist = havMeters(origLat, origLng, destLat, destLng);
+    if (directDist <= 2000) {
+      results = [
+        {
+          id: `WALK:${Math.round(directDist)}`,
+          legs: [
+            {
+              mode: 'bus',
+              route: 'Walk',
+              fromName_en: 'Origin',
+              fromName_tc: '起點',
+              toName_en: 'Destination',
+              toName_tc: '終點',
+              fromLat: origLat,
+              fromLng: origLng,
+              toLat: destLat,
+              toLng: destLng,
+              stopsCount: 0,
+              minutes: Math.max(1, Math.round(directDist / WALK_M_PER_MIN)),
+              fare: 0,
+            },
+          ],
+          totalMinutes: Math.max(1, Math.round(directDist / WALK_M_PER_MIN)),
+          walkMeters: Math.round(directDist),
+          transfers: 0,
+          totalFare: 0,
+          firstEtaMinutes: null,
+        },
+      ];
     }
   }
 
@@ -568,12 +680,18 @@ export function computeMultiModalPlans(
   return results.slice(0, 18);
 }
 
-/** Hydrate first-leg live ETA for top itineraries. */
+/** Hydrate first-leg live ETA for top itineraries (bounded 3.5s per leg). */
 export async function hydratePlanLiveEtas(
   store: ReferenceStore,
   itineraries: PlanItinerary[]
 ): Promise<PlanItinerary[]> {
   const top = itineraries.slice(0, 8);
+  const timeoutGuard = <T>(p: Promise<T>, fallback: T, ms = 3500): Promise<T> =>
+    Promise.race([
+      p.catch(() => fallback),
+      new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms)),
+    ]);
+
   const enriched = await Promise.all(
     top.map(async (it) => {
       const leg = it.legs[0];
@@ -581,7 +699,7 @@ export async function hydratePlanLiveEtas(
       const r = store.routesById.get(leg.routeId);
       if (!r) return it;
       const seqIdx = Math.max(0, r.stops.indexOf(leg.fromStopId));
-      const res = await fetchRouteStopEta(store, r, leg.fromStopId, seqIdx).catch(() => ({ items: [] }));
+      const res = await timeoutGuard(fetchRouteStopEta(store, r, leg.fromStopId, seqIdx), { items: [] }, 3500);
       const first = res.items.find((e) => e.minutes != null);
       if (!first) return it;
       return {
