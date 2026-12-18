@@ -4,7 +4,7 @@ import { fileURLToPath, URL } from 'node:url'
 
 export default defineConfig(({ mode }) => {
   const isPwa = mode === 'pwa'
-  const base = process.env.VITE_BASE_PATH || (isPwa ? '/transit-eta-hk/' : '/')
+  const base = process.env.VITE_BASE_PATH || (isPwa ? '/transit-eta/' : '/')
   const edition = process.env.VITE_EDITION || (isPwa ? 'standalone' : 'server')
 
   return {

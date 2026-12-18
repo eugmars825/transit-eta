@@ -13,3 +13,10 @@ android/*.jks
 tsconfig.tsbuildinfo
 android/.kotlin/
 android/app/src/main/assets/public/
+*.ipa
+*-pwa.zip
+ios/App/App/public/
+ios/App/Pods/
+ios/App/CapApp-SPM/symlinks/
+ios/build/
+ios/DerivedData/

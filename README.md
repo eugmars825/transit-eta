@@ -5,9 +5,24 @@
     An installable, offline-capable multi-city public transit ETA tracker, live departure board, and multi-modal journey planner built in the strict <strong>Graphite Query</strong> design language — covering <strong>Hong Kong (4,188 routes)</strong> plus live feeds across <strong>London</strong>, <strong>Singapore</strong>, <strong>Taipei</strong>, <strong>Seoul</strong>, <strong>Sydney</strong>, and <strong>Melbourne</strong>.
   </p>
   <p>
-    <strong>Repository:</strong> <a href="https://github.com/eugmars825/transit-eta">https://github.com/eugmars825/transit-eta</a>
+    <strong>Live PWA:</strong> <a href="https://eugmars825.github.io/transit-eta/">https://eugmars825.github.io/transit-eta/</a> ·
+    <strong>Releases (APK · IPA · PWA):</strong> <a href="https://github.com/eugmars825/transit-eta/releases">GitHub Releases</a> ·
+    <strong>Install &amp; Build Guide:</strong> <a href="./GUIDE.md">GUIDE.md</a>
   </p>
 </div>
+
+---
+
+## Downloads & Installation
+
+See **[GUIDE.md](./GUIDE.md)** for full step-by-step installation, sideloading, self-hosting, and source build instructions.
+
+| Format | Target | Notes | Link |
+| :--- | :--- | :--- | :--- |
+| **Live Web PWA** | iOS Safari · Android Chrome · Desktop | Installable offline-ready PWA (GitHub Pages) | [Open Live App](https://eugmars825.github.io/transit-eta/) |
+| **Android APK** | Android 8.0+ (`hk.leung.transiteta`) | Signed release APK + home screen widget + native HTTP | [Download `v1.0.2` Release](https://github.com/eugmars825/transit-eta/releases/latest) |
+| **iOS IPA** | iPhone / iPad (`arm64`) | Unsigned Release IPA for AltStore / SideStore / Sideloadly / TrollStore | [Download `v1.0.2` Release](https://github.com/eugmars825/transit-eta/releases/latest) |
+| **Offline PWA Archive** | Static Web Hosting / LAN | Standalone `./` PWA zip bundle | [Download `v1.0.2` Release](https://github.com/eugmars825/transit-eta/releases/latest) |
 
 ---
 

@@ -1,0 +1,76 @@
+name: Deploy PWA to GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build Standalone PWA
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Build subpath PWA bundle
+        env:
+          VITE_BASE_PATH: "/${{ github.event.repository.name }}/"
+          VITE_EDITION: "standalone"
+        run: npm run build:pwa
+
+      - name: Prepare SPA 404 fallback and verify PWA outputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp dist-pwa/index.html dist-pwa/404.html
+          test -s dist-pwa/404.html
+          test -s dist-pwa/manifest.webmanifest
+          test -s dist-pwa/sw.js
+          test -s dist-pwa/icons/icon-512.png
+          if find dist-pwa -type f \( -iname '*.apk' -o -iname '*.ipa' \) | grep -q .; then
+            echo "::error::Found native binary inside dist-pwa/"
+            exit 1
+          fi
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./dist-pwa
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

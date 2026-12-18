@@ -1,0 +1,162 @@
+name: Build & Publish Release Assets (PWA · iOS IPA)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "GitHub Release tag name (e.g. v1.0.2)"
+        required: true
+        default: "v1.0.2"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios-ipa:
+    name: Build iOS IPA (Unsigned)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Resolve release tag
+        id: tag
+        shell: bash
+        run: |
+          if [ -n "${{ inputs.tag }}" ]; then
+            echo "name=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Build standalone Capacitor web bundle
+        env:
+          VITE_BASE_PATH: "/"
+          VITE_EDITION: "standalone"
+        run: npm run build
+
+      - name: Sync Capacitor iOS project
+        run: npx cap sync ios
+
+      - name: Install CocoaPods (if Podfile exists) & build unsigned Release .app
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUILD_CONTAINER=(-project ios/App/App.xcodeproj)
+          if [ -f "ios/App/Podfile" ]; then
+            (cd ios/App && pod install --repo-update)
+            BUILD_CONTAINER=(-workspace ios/App/App.xcworkspace)
+          fi
+
+          if xcodebuild -list "${BUILD_CONTAINER[@]}" | grep -Eq '^[[:space:]]+App$'; then
+            TARGET_ARGS=(-scheme App)
+          else
+            TARGET_ARGS=(-target App)
+          fi
+
+          xcodebuild "${BUILD_CONTAINER[@]}" "${TARGET_ARGS[@]}" \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath ios/build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ONLY_ACTIVE_ARCH=NO \
+            clean build
+
+      - name: Package & verify unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_PATH="ios/build/Build/Products/Release-iphoneos/App.app"
+          test -d "${APP_PATH}"
+          test -f "${APP_PATH}/Info.plist"
+          test -f "${APP_PATH}/public/index.html"
+
+          rm -rf Payload
+          mkdir -p Payload
+          cp -R "${APP_PATH}" Payload/App.app
+          IPA_NAME="TransitETA-${{ steps.tag.outputs.name }}-unsigned.ipa"
+          zip -qry "${IPA_NAME}" Payload
+          unzip -l "${IPA_NAME}" | grep -E "Payload/App\.app/(Info\.plist|public/index\.html)"
+          ls -lh "${IPA_NAME}"
+
+      - name: Upload IPA to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.tag.outputs.name }}"
+          IPA_NAME="TransitETA-${TAG}-unsigned.ipa"
+          if ! gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release create "${TAG}" --title "Transit ETA ${TAG} (PWA · Android APK · iOS IPA)" --generate-notes
+          fi
+          gh release upload "${TAG}" "${IPA_NAME}" --clobber
+
+  build-pwa-zip:
+    name: Build Standalone Offline PWA Archive
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Resolve release tag
+        id: tag
+        shell: bash
+        run: |
+          if [ -n "${{ inputs.tag }}" ]; then
+            echo "name=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build standalone relative PWA bundle
+        env:
+          VITE_BASE_PATH: "./"
+          VITE_EDITION: "standalone"
+        run: npm run build:pwa
+
+      - name: Package & upload PWA zip
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.tag.outputs.name }}"
+          ZIP_NAME="TransitETA-${TAG}-pwa.zip"
+          cp dist-pwa/index.html dist-pwa/404.html
+          test -s dist-pwa/manifest.webmanifest
+          test -s dist-pwa/sw.js
+          test -s dist-pwa/icons/icon-512.png
+          (cd dist-pwa && zip -qry "../${ZIP_NAME}" .)
+          ls -lh "${ZIP_NAME}"
+          if ! gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release create "${TAG}" --title "Transit ETA ${TAG} (PWA · Android APK · iOS IPA)" --generate-notes
+          fi
+          gh release upload "${TAG}" "${ZIP_NAME}" --clobber

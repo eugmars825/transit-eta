@@ -106,31 +106,130 @@ async function fetchStandaloneCityRoutes(cityId: CityId): Promise<{
 }> {
   if (cityId === 'lon') {
     const [railLines, busLines] = await Promise.all([
-      fetch('https://api.tfl.gov.uk/Line/Mode/tube,elizabeth-line,dlr,overground,tram,river-bus').then((r) => r.json()),
+      fetch('https://api.tfl.gov.uk/Line/Mode/tube,elizabeth-line,dlr,overground,tram,river-bus,cable-car').then((r) => r.json()),
       fetch('https://api.tfl.gov.uk/Line/Mode/bus').then((r) => r.json()),
     ]);
     const mapMode = (m: string) =>
       m === 'bus' ? 'bus' : m === 'dlr' ? 'lrt' : m === 'tram' ? 'tram' : m === 'river-bus' ? 'ferry' : 'mtr';
-    const routes: TransitRoute[] = [...railLines, ...busLines].map((line: Record<string, unknown>) => {
-      const sec = Array.isArray(line.routeSections) && line.routeSections[0] ? (line.routeSections[0] as Record<string, string>) : null;
+    const routes: TransitRoute[] = [];
+    for (const line of [...railLines, ...busLines] as Record<string, unknown>[]) {
+      const secs = Array.isArray(line.routeSections) ? (line.routeSections as Record<string, string>[]) : [];
       const modeName = String(line.modeName || 'bus');
-      return {
-        id: `TFL|${line.id}|outbound`,
-        operator: 'TFL',
-        city: 'lon',
-        cityMode: mapMode(modeName),
-        externalLineId: String(line.id),
-        directionName: 'outbound',
-        route: String(line.name || line.id),
-        orig_en: sec?.originationName || modeName,
-        orig_tc: sec?.originationName || modeName,
-        dest_en: sec?.destinationName || String(line.name || line.id),
-        dest_tc: sec?.destinationName || String(line.name || line.id),
+      for (const dir of ['outbound', 'inbound'] as const) {
+        const sec =
+          secs.find((s) => String(s.direction || '').toLowerCase() === dir) ||
+          (dir === 'outbound' ? secs[0] : secs[1]) ||
+          secs[0];
+        const orig = sec?.originationName || (dir === 'inbound' ? String(line.name || line.id) : modeName);
+        const dest = sec?.destinationName || (dir === 'inbound' ? modeName : String(line.name || line.id));
+        routes.push({
+          id: `TFL|${line.id}|${dir}`,
+          operator: 'TFL',
+          city: 'lon',
+          cityMode: mapMode(modeName),
+          externalLineId: String(line.id),
+          directionName: dir,
+          route: String(line.name || line.id),
+          orig_en: orig,
+          orig_tc: orig,
+          dest_en: dest,
+          dest_tc: dest,
+          stops: [],
+          stopsLoaded: false,
+        });
+      }
+    }
+    return { routes, stops: {}, physicalStops: [] };
+  }
+  if (cityId === 'syd' || cityId === 'mel') {
+    const region = cityId === 'mel' ? 'au3' : 'au2';
+    const op: OperatorCode = cityId === 'mel' ? 'MEL' : 'SYD';
+    const agencyIds =
+      cityId === 'mel'
+        ? ['au3:ab:1', 'au3:ac:1', 'au3:ad:1', 'au3:aa:1', 'au3:af:1']
+        : ['au2:mt:SMNW', 'au2:st:SydneyTrains', 'au2:lr:SLR', 'au2:fr:SF', 'au2:bs:2508', 'au2:bs:2509'];
+    const mapAuMode = (m: string): TransitRoute['cityMode'] => {
+      const low = m.toLowerCase();
+      if (low.includes('ferry')) return 'ferry';
+      if (low.includes('tram') || low.includes('light')) return 'tram';
+      if (low.includes('rail') || low.includes('train') || low.includes('metro')) return 'mtr';
+      return 'bus';
+    };
+    const rawRoutes: Record<string, unknown>[] = [];
+    await Promise.all(
+      agencyIds.map(async (aid) => {
+        try {
+          const res = await fetch(`https://anytrip.com.au/api/v3/region/${region}/agency/${encodeURIComponent(aid)}`).then((r) => r.json());
+          for (const rt of res?.response?.routes || []) rawRoutes.push(rt);
+        } catch {
+          // CORS-restricted on static web browser; works natively via CapacitorHttp
+        }
+      })
+    );
+    const seen = new Set<string>();
+    const routes: TransitRoute[] = [];
+    for (const rt of rawRoutes) {
+      const modeStr = String(rt.mode || '');
+      if (modeStr.includes('school')) continue;
+      const rName = String(rt.name || rt.id || '').trim();
+      if (!rName) continue;
+      const longN = String(rt.longName || rName).trim();
+      const parts = longN.split(/\s+to\s+|\s+-\s+|\s+and\s+/i);
+      const origN = parts.length >= 2 ? parts[0].trim() : rName;
+      const destN = parts.length >= 2 ? parts[parts.length - 1].trim() : longN;
+      const mode = mapAuMode(modeStr);
+      const k = `${mode}|${rName}|${longN}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      routes.push({
+        id: `${op}|${rt.id}|0`,
+        operator: op,
+        city: cityId,
+        cityMode: mode,
+        externalLineId: String(rt.id),
+        route: rName,
+        orig_en: origN,
+        orig_tc: origN,
+        dest_en: destN,
+        dest_tc: destN,
         stops: [],
         stopsLoaded: false,
-      };
-    });
+      });
+    }
     return { routes, stops: {}, physicalStops: [] };
+  }
+  if (cityId === 'tpe') {
+    try {
+      const items = await fetch(
+        'https://data.ntpc.gov.tw/api/datasets/0ee4e6bf-cee6-4ec8-8fe1-71f544015127/json?page=0&size=2000'
+      ).then((r) => r.json());
+      const routes: TransitRoute[] = [];
+      for (const it of Array.isArray(items) ? items : []) {
+        const rid = String(it.Id || it.routeid || '');
+        const rName = String(it.nameZh || it.nameEn || rid).trim();
+        if (!rid || !rName) continue;
+        const dep = String(it.departureEn || it.departureZh || 'Origin');
+        const dest = String(it.destinationEn || it.destinationZh || 'Terminus');
+        routes.push({
+          id: `TPEBUS|NTPC:${rid}|0`,
+          operator: 'TPEBUS',
+          city: 'tpe',
+          cityMode: 'bus',
+          externalLineId: `NTPC:${rid}`,
+          goBack: '0',
+          route: rName,
+          orig_en: dep,
+          orig_tc: String(it.departureZh || dep),
+          dest_en: dest,
+          dest_tc: String(it.destinationZh || dest),
+          stops: [],
+          stopsLoaded: false,
+        });
+      }
+      return { routes, stops: {}, physicalStops: [] };
+    } catch {
+      return { routes: [], stops: {}, physicalStops: [] };
+    }
   }
   if (cityId === 'sg') {
     const [stopsRaw, servicesRaw] = await Promise.all([
@@ -228,6 +327,40 @@ export async function hydrateCityRouteStops(
         }
         const ids: string[] = res.orderedLineRoutes?.[0]?.naptanIds || Array.from(byId.keys());
         const stops = ids.map((id) => byId.get(id)).filter((x): x is StopPoint => Boolean(x));
+        return { stops };
+      }
+      if (isStandaloneEdition() && (cityId === 'syd' || cityId === 'mel') && (route.externalTripId || route.externalLineId)) {
+        const region = cityId === 'mel' ? 'au3' : 'au2';
+        let tripId = route.externalTripId || '';
+        if (!tripId && route.externalLineId) {
+          const rd = await fetch(`https://anytrip.com.au/api/v3/region/${region}/route/${encodeURIComponent(route.externalLineId)}`)
+            .then((r) => r.json())
+            .catch(() => null);
+          tripId = rd?.response?.tripInstances?.[0]?.tripInstance?.trip?.id || rd?.response?.tripInstances?.[0]?.trip?.id || '';
+          if (!tripId && Array.isArray(rd?.response?.validDates)) {
+            const sel = String(rd.response.selectedDate || '');
+            for (const d of rd.response.validDates.filter((x: string) => String(x) !== sel).slice(0, 2)) {
+              const rdAlt = await fetch(
+                `https://anytrip.com.au/api/v3/region/${region}/route/${encodeURIComponent(route.externalLineId)}?date=${encodeURIComponent(d)}`
+              )
+                .then((r) => r.json())
+                .catch(() => null);
+              tripId = rdAlt?.response?.tripInstances?.[0]?.tripInstance?.trip?.id || rdAlt?.response?.tripInstances?.[0]?.trip?.id || '';
+              if (tripId) break;
+            }
+          }
+        }
+        if (!tripId) return { stops: [] };
+        const td = await fetch(`https://anytrip.com.au/api/v3/region/${region}/trip/${encodeURIComponent(tripId)}`).then((r) => r.json());
+        const stops: StopPoint[] = [];
+        for (const item of td?.response?.pattern || []) {
+          const sp = item?.stop;
+          const lat = Number(sp?.coordinates?.lat);
+          const lng = Number(sp?.coordinates?.lon);
+          if (!sp || !Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+          const nm = String(sp.name?.station_name || sp.fullName || sp.id);
+          stops.push({ id: String(sp.id), code: sp.code || sp.id, name_en: nm, name_tc: nm, lat, lng });
+        }
         return { stops };
       }
       return callCityAction<{ stops: StopPoint[]; polyline?: [number, number][] }>('cityRouteStops', {

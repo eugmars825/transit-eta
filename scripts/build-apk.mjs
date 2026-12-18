@@ -150,7 +150,8 @@ if (aapt2Path) {
 }
 
 // 6. Export APK
-const destApk = path.join(projectRoot, 'TransitETA-HK.apk');
+const pkg = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8'));
+const destApk = path.join(projectRoot, `TransitETA-v${pkg.version}.apk`);
 fs.copyFileSync(builtApk, destApk);
 const sizeMb = (fs.statSync(destApk).size / (1024 * 1024)).toFixed(2);
-console.log(`\nTransit ETA HK signed release APK ready (${sizeMb} MB): ${destApk}`);
+console.log(`\nTransit ETA signed release APK ready (${sizeMb} MB): ${destApk}`);
