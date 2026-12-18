@@ -896,7 +896,13 @@ def main():
                             t_counts[mt] = sp.locator('[data-route-row]').count()
                         if "all" in tabs:
                             sp.click('[data-mode-tab="all"]')
-                        pwa_cities[cid] = {"tabs": tabs, "tabCounts": t_counts}
+                            sp.wait_for_timeout(80)
+                        total_attr = sp.locator('[data-route-count]').first.get_attribute("data-route-count") or "0"
+                        pwa_cities[cid] = {
+                            "tabs": tabs,
+                            "tabCounts": t_counts,
+                            "totalRoutes": int(total_attr) if total_attr.isdigit() else 0,
+                        }
                     # Open SEL route in standalone PWA and confirm ETA resolves
                     sp.click('[data-city-switcher="true"]')
                     sp.wait_for_selector('[data-city-modal="true"]')
@@ -929,14 +935,33 @@ def main():
                     for r_idx in range(min(2, t4_rows)):
                         sp.locator('[data-route-row="T4"]').nth(r_idx).click()
                         sp.wait_for_selector('[data-route-detail]')
-                        sp.wait_for_timeout(500)
+                        sp.wait_for_timeout(700)
                         stops_cnt = sp.locator('[data-stop-row]').count()
                         first_stop = sp.locator('[data-stop-row="1"]').inner_text().splitlines()[0] if stops_cnt > 0 else ""
                         last_stop = sp.locator(f'[data-stop-row="{stops_cnt}"]').inner_text().splitlines()[0] if stops_cnt > 0 else ""
-                        syd_t4_variants.append({"stops": stops_cnt, "first": first_stop, "last": last_stop})
+                        has_official_shape = sp.locator('[data-provenance="official"]').count() == 1
+                        syd_t4_variants.append({"stops": stops_cnt, "first": first_stop, "last": last_stop, "officialShape": has_official_shape})
                         sp.click('[data-back-btn="true"]')
                         sp.wait_for_selector('[data-route-search-input="true"]')
                     pwa_cities["syd_t4"] = {"rows": t4_rows, "variants": syd_t4_variants}
+
+                    # Verify Singapore SGBUS 2 loads official LTA road polyline in standalone PWA
+                    sp.click('[data-city-switcher="true"]')
+                    sp.wait_for_selector('[data-city-modal="true"]')
+                    sp.click('[data-city-option="sg"]')
+                    sp.wait_for_function(
+                        """() => {
+                          const v = document.querySelector('[data-transit-view]');
+                          return Boolean(v && v.getAttribute('data-store-city') === 'sg' && v.getAttribute('data-city-loading') === 'false');
+                        }""",
+                        timeout=15000,
+                    )
+                    sp.fill('[data-route-search-input="true"]', '2')
+                    sp.wait_for_timeout(180)
+                    sp.locator('[data-route-row="2"]').first.click()
+                    sp.wait_for_selector('[data-route-detail]')
+                    sp.wait_for_timeout(1200)
+                    pwa_cities["sg_bus2_official_shape"] = sp.locator('[data-provenance="official"]').count() == 1
 
                     summary["checks"]["standalone_pwa_cities"] = pwa_cities
                     ctx_static.close()
@@ -1022,8 +1047,10 @@ def main():
         t4_info = spwa.get("syd_t4", {})
         assert t4_info.get("rows", 0) >= 4, f"Sydney T4 rows too few: {t4_info}"
         vars_list = t4_info.get("variants", [])
-        assert len(vars_list) >= 2 and all(v["stops"] >= 25 for v in vars_list), f"Sydney T4 stops invalid: {t4_info}"
+        assert len(vars_list) >= 2 and all(v["stops"] >= 25 and v["officialShape"] for v in vars_list), f"Sydney T4 stops/shape invalid: {t4_info}"
         assert vars_list[0]["last"] != vars_list[1]["last"] or vars_list[0]["first"] != vars_list[1]["first"], f"Sydney T4 variants collapsed: {t4_info}"
+        assert spwa.get("sg_bus2_official_shape") is True, "Singapore bus 2 missing official LTA shape in standalone PWA"
+        assert spwa["sg"]["totalRoutes"] >= 800 and spwa["tpe"]["totalRoutes"] >= 1000 and spwa["sel"]["totalRoutes"] >= 1000 and spwa["syd"]["totalRoutes"] >= 600 and spwa["mel"]["totalRoutes"] >= 400, f"Standalone PWA full-network route count too low: {spwa}"
         for cid in ["sg", "tpe", "sel", "syd", "mel"]:
             assert all(v > 0 for v in spwa[cid]["tabCounts"].values()), f"Standalone PWA {cid} empty tab: {spwa[cid]}"
     car = summary["checks"]["city_api_routes"]

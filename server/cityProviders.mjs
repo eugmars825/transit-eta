@@ -83,6 +83,44 @@ function splitLongName(longName, fallbackName) {
   return [s, s];
 }
 
+function decodeGooglePolyline(encoded) {
+  if (!encoded || typeof encoded !== 'string') return [];
+  const points = [];
+  let index = 0;
+  let lat = 0;
+  let lng = 0;
+  const len = encoded.length;
+  while (index < len) {
+    let shift = 0;
+    let result = 0;
+    let b;
+    do {
+      if (index >= len) return points;
+      b = encoded.charCodeAt(index++) - 63;
+      result |= (b & 0x1f) << shift;
+      shift += 5;
+    } while (b >= 0x20);
+    lat += (result & 1) !== 0 ? ~(result >> 1) : result >> 1;
+
+    shift = 0;
+    result = 0;
+    do {
+      if (index >= len) return points;
+      b = encoded.charCodeAt(index++) - 63;
+      result |= (b & 0x1f) << shift;
+      shift += 5;
+    } while (b >= 0x20);
+    lng += (result & 1) !== 0 ? ~(result >> 1) : result >> 1;
+
+    const ptLat = lat / 1e5;
+    const ptLng = lng / 1e5;
+    if (Number.isFinite(ptLat) && Number.isFinite(ptLng)) {
+      points.push([Number(ptLat.toFixed(5)), Number(ptLng.toFixed(5))]);
+    }
+  }
+  return points;
+}
+
 function buildHeadwayEtas({
   operator,
   operatorLabel,
@@ -509,7 +547,7 @@ async function getLondonRouteStops(externalLineId, dir = 'outbound') {
         // ignore polyline parse failure
       }
     }
-    return { stops, polyline };
+    return { stops, polyline, provenance: polyline.length >= 2 ? 'official' : undefined };
   });
 }
 
@@ -804,6 +842,20 @@ async function getSingaporeData() {
   });
 }
 
+async function getSingaporeBusShape(routeNo, bound = 'O') {
+  const shapesMap = await cachedFetch('sg:shapes:v1', 6 * 60 * 60 * 1000, () =>
+    fetchJsonRaw('https://data.busrouter.sg/v1/routes.min.json', { timeoutMs: 25000 }).catch(() => ({}))
+  );
+  const arr = shapesMap?.[String(routeNo)] || [];
+  const enc = Array.isArray(arr) ? arr[bound === 'I' && arr.length > 1 ? 1 : 0] : '';
+  const polyline = enc ? decodeGooglePolyline(String(enc)) : [];
+  return {
+    stops: [],
+    polyline: polyline.length >= 2 ? polyline : undefined,
+    provenance: polyline.length >= 2 ? 'official' : undefined,
+  };
+}
+
 async function getSingaporeStopEta(stopId, routeFilter) {
   if (stopId.startsWith('SGMRT:')) {
     const iv = localPeakInterval(8, 4, 6);
@@ -1040,6 +1092,41 @@ async function getTaipeiStatic() {
       stopsByRouteDir,
       stopIndexMap,
     };
+  });
+}
+
+export async function getNtpcStopsBulk() {
+  return cachedFetch('tpe:ntpcbulkstops:v1', 60 * 60 * 1000, async () => {
+    const byRouteDir = new Map();
+    for (let page = 0; page < 45; page++) {
+      const rows = await fetchJsonRaw(
+        `https://data.ntpc.gov.tw/api/datasets/34b402a8-53d9-483d-9406-24a682c2d6dc/json?page=${page}&size=2000`,
+        { timeoutMs: 25000 }
+      ).catch(() => []);
+      if (!Array.isArray(rows) || rows.length === 0) break;
+      for (const r of rows) {
+        const rid = String(r.routeid || '').trim();
+        const gb = String(r.goback || '0') === '1' ? '1' : '0';
+        const lat = Number(r.latitude);
+        const lng = Number(r.longitude);
+        if (!rid || !Number.isFinite(lat) || !Number.isFinite(lng) || lat === 0) continue;
+        const key = `NTPC:${rid}|${gb}`;
+        const list = byRouteDir.get(key) || [];
+        list.push({
+          seqNo: Number(r.seqno || 0),
+          stop: {
+            id: `NTPCSTOP:${r.id}`,
+            name_en: String(r.nameen || r.namezh || r.id),
+            name_tc: String(r.namezh || r.nameen || r.id),
+            lat: Number(lat.toFixed(5)),
+            lng: Number(lng.toFixed(5)),
+          },
+        });
+        byRouteDir.set(key, list);
+      }
+      if (rows.length < 2000) break;
+    }
+    return byRouteDir;
   });
 }
 
@@ -1588,8 +1675,20 @@ async function searchAnyTripRoutes(cityId, q) {
   return routes.slice(0, 30);
 }
 
-async function getAnyTripStopsAndRouteStops(cityId, externalTripId, externalLineId) {
+async function getAnyTripShape(region, shapeId) {
+  if (!shapeId) return '';
+  return cachedFetch(`anytrip:shape:${region}:${shapeId}`, 6 * 60 * 60 * 1000, async () => {
+    const res = await fetchJsonRaw(
+      `https://anytrip.com.au/api/v3/region/${region}/shape/${encodeURIComponent(shapeId)}`,
+      { timeoutMs: 12000 }
+    ).catch(() => null);
+    return String(res?.response?.shape?.enc || '');
+  });
+}
+
+async function getAnyTripStopsAndRouteStops(cityId, externalTripId, externalLineId, opts = {}) {
   const region = cityId === 'mel' ? 'au3' : 'au2';
+  const maxTrips = Math.max(1, Math.min(3, Number(opts.maxTrips) || 3));
   const candidateTripIds = [];
   if (externalTripId) candidateTripIds.push(externalTripId);
 
@@ -1601,23 +1700,26 @@ async function getAnyTripStopsAndRouteStops(cityId, externalTripId, externalLine
         const tid = ti?.tripInstance?.trip?.id || ti?.trip?.id || '';
         if (tid && !ids.includes(tid)) ids.push(tid);
       }
-      if (ids.length <= 3) return ids;
-      return [ids[0], ids[Math.floor(ids.length / 2)], ids[ids.length - 1]].filter(
-        (v, i, a) => a.indexOf(v) === i
-      );
+      if (ids.length <= maxTrips) return ids;
+      if (maxTrips === 1) return [ids[0]];
+      return [ids[0], ids[Math.floor(ids.length / 2)], ids[ids.length - 1]]
+        .filter((v, i, a) => a.indexOf(v) === i)
+        .slice(0, maxTrips);
     };
 
     const rd = await fetchJsonRaw(
-      `https://anytrip.com.au/api/v3/region/${region}/route/${encodeURIComponent(externalLineId)}`
+      `https://anytrip.com.au/api/v3/region/${region}/route/${encodeURIComponent(externalLineId)}`,
+      { timeoutMs: 15000 }
     ).catch(() => null);
     candidateTripIds.push(...collectCandidates(rd));
 
     if (candidateTripIds.length === 0 && Array.isArray(rd?.response?.validDates)) {
       const selDate = String(rd.response.selectedDate || '');
-      const altDates = rd.response.validDates.filter((d) => String(d) !== selDate).slice(0, 4);
+      const altDates = rd.response.validDates.filter((d) => String(d) !== selDate).slice(0, maxTrips === 1 ? 1 : 3);
       for (const d of altDates) {
         const rdAlt = await fetchJsonRaw(
-          `https://anytrip.com.au/api/v3/region/${region}/route/${encodeURIComponent(externalLineId)}?date=${encodeURIComponent(d)}`
+          `https://anytrip.com.au/api/v3/region/${region}/route/${encodeURIComponent(externalLineId)}?date=${encodeURIComponent(d)}`,
+          { timeoutMs: 15000 }
         ).catch(() => null);
         candidateTripIds.push(...collectCandidates(rdAlt));
         if (candidateTripIds.length > 0) break;
@@ -1627,9 +1729,10 @@ async function getAnyTripStopsAndRouteStops(cityId, externalTripId, externalLine
   if (candidateTripIds.length === 0) return { stops: [] };
 
   const patterns = await Promise.all(
-    candidateTripIds.slice(0, 3).map(async (tid) => {
+    candidateTripIds.slice(0, maxTrips).map(async (tid) => {
       const d = await fetchJsonRaw(
-        `https://anytrip.com.au/api/v3/region/${region}/trip/${encodeURIComponent(tid)}`
+        `https://anytrip.com.au/api/v3/region/${region}/trip/${encodeURIComponent(tid)}`,
+        { timeoutMs: 15000 }
       ).catch(() => null);
       const stops = [];
       for (const item of d?.response?.pattern || []) {
@@ -1647,15 +1750,31 @@ async function getAnyTripStopsAndRouteStops(cityId, externalTripId, externalLine
           lng,
         });
       }
-      return stops;
+      const shapeId = String(d?.response?.trip?.shapeId || '');
+      return { stops, shapeId };
     })
   );
 
-  let bestStops = [];
-  for (const stops of patterns) {
-    if (stops.length > bestStops.length) bestStops = stops;
+  let best = { stops: [], shapeId: '' };
+  for (const p of patterns) {
+    if (p.stops.length > best.stops.length) best = p;
   }
-  return { stops: bestStops };
+  if (best.stops.length === 0) return { stops: [] };
+
+  let shapeEnc = '';
+  let polyline;
+  if (best.shapeId) {
+    shapeEnc = await getAnyTripShape(region, best.shapeId);
+    if (shapeEnc) {
+      const decoded = decodeGooglePolyline(shapeEnc);
+      if (decoded.length >= 2) polyline = decoded;
+    }
+  }
+  return {
+    stops: best.stops,
+    ...(polyline ? { polyline, provenance: 'official' } : {}),
+    ...(shapeEnc ? { shapeEnc } : {}),
+  };
 }
 
 async function getAnyTripStopEta(cityId, stopId, routeFilter) {
@@ -1786,9 +1905,16 @@ export async function handleCityRouteStops(params) {
   const externalTripId = String(params.externalTripId || '');
   const dir = String(params.dir || 'outbound');
   const goBack = String(params.goBack || '0');
+  const route = String(params.route || '');
+  const bound = String(params.bound || 'O');
+  const maxTrips = params.maxTrips ? Number(params.maxTrips) : 3;
 
   if (city === 'lon') {
     const d = await getLondonRouteStops(externalLineId, dir);
+    return { ok: true, ...d };
+  }
+  if (city === 'sg' && route) {
+    const d = await getSingaporeBusShape(route, bound);
     return { ok: true, ...d };
   }
   if (city === 'tpe') {
@@ -1800,7 +1926,7 @@ export async function handleCityRouteStops(params) {
     return { ok: true, ...d };
   }
   if (city === 'syd' || city === 'mel') {
-    const d = await getAnyTripStopsAndRouteStops(city, externalTripId, externalLineId);
+    const d = await getAnyTripStopsAndRouteStops(city, externalTripId, externalLineId, { maxTrips });
     return { ok: true, ...d };
   }
   return { ok: false, error: `Unsupported cityRouteStops: ${city}` };

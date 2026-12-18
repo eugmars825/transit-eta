@@ -12,7 +12,7 @@ import type {
   ThemePref,
   TransitRoute,
 } from '../types/transit';
-import { hydrateCityRouteStops } from '../lib/cityStore';
+import { hydrateCityRouteStops, loadCityRoutePolyline } from '../lib/cityStore';
 import { formatFareLine, getShapeForRoute, havMeters, type ReferenceStore } from '../lib/dataStore';
 import { fetchRouteStopEta, formatEtaClock, getScheduledBusDepartures, getScheduledFerryDepartures, useNoFlickerEta } from '../lib/liveEta';
 import { COPY, OPERATOR_LABELS, pickText, sanitizeEnDisplay } from '../lib/i18n';
@@ -111,6 +111,7 @@ export const RouteDetail: React.FC<RouteDetailProps> = ({
   const [shapeEntry, setShapeEntry] = useState<ShapeBundleEntry | null>(null);
   const [hydratedStops, setHydratedStops] = useState<StopPoint[] | null>(null);
   const [hydratedPolyline, setHydratedPolyline] = useState<[number, number][] | null>(null);
+  const [hydratedProvenance, setHydratedProvenance] = useState<'official' | 'road-routed' | undefined>(undefined);
   const [loadingStops, setLoadingStops] = useState(false);
   const [showJourneyOverlay, setShowJourneyOverlay] = useState(false);
   const [infoStopId, setInfoStopId] = useState<string | null>(null);
@@ -132,24 +133,44 @@ export const RouteDetail: React.FC<RouteDetailProps> = ({
     setFocusTarget(undefined);
     setHydratedStops(null);
     setHydratedPolyline(null);
+    setHydratedProvenance(undefined);
     let cancelled = false;
     getShapeForRoute(store, route.id).then((res) => {
       if (!cancelled) setShapeEntry(res);
     });
-    if (route.city && route.city !== 'hk' && (!route.stopsLoaded || route.stops.length === 0)) {
-      setLoadingStops(true);
-      hydrateCityRouteStops(route.city, store, route)
-        .then((res) => {
-          if (cancelled) return;
-          setHydratedStops(res.stops || []);
-          if (res.polyline && res.polyline.length >= 2) {
-            setHydratedPolyline(res.polyline);
-          }
-          setLoadingStops(false);
-        })
-        .catch(() => {
-          if (!cancelled) setLoadingStops(false);
-        });
+    if (route.city && route.city !== 'hk') {
+      if (!route.stopsLoaded || route.stops.length === 0) {
+        setLoadingStops(true);
+        hydrateCityRouteStops(route.city, store, route)
+          .then((res) => {
+            if (cancelled) return;
+            setHydratedStops(res.stops || []);
+            if (res.polyline && res.polyline.length >= 2) {
+              setHydratedPolyline(res.polyline);
+              setHydratedProvenance(res.provenance || 'official');
+            }
+            setLoadingStops(false);
+          })
+          .catch(() => {
+            if (!cancelled) setLoadingStops(false);
+          });
+      } else {
+        setLoadingStops(false);
+        const opMap = store.stopsByOp[route.operator] || {};
+        const preStops = route.stops
+          .map((sid) => opMap[sid] || store.allStopsById.get(sid))
+          .filter((s): s is StopPoint => Boolean(s && s.lat != null && s.lng != null));
+        if (preStops.length >= 2) {
+          loadCityRoutePolyline(route.city, route, preStops)
+            .then((polyRes) => {
+              if (!cancelled && polyRes) {
+                setHydratedPolyline(polyRes.polyline);
+                setHydratedProvenance(polyRes.provenance);
+              }
+            })
+            .catch(() => {});
+        }
+      }
     } else {
       setLoadingStops(false);
     }
@@ -596,7 +617,7 @@ export const RouteDetail: React.FC<RouteDetailProps> = ({
               polyline={polylinePts}
               extraPolylines={extraPolys}
               routeColor={resolveRouteLineColor(route)}
-              provenance={shapeEntry?.prov}
+              provenance={hydratedProvenance || shapeEntry?.prov}
               routeStops={stopsList}
               selectedSeq={selectedSeq}
               onSelectSeq={(seq) => selectStopAndScroll(seq, true)}

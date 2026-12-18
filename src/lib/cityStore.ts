@@ -8,33 +8,131 @@ import type {
   TransitRoute,
 } from '../types/transit';
 import { havMeters, loadReferenceData, type ReferenceStore } from './dataStore';
+import { decodeGooglePolyline, isPolylineAlignedWithStops } from './polyline';
 import { fetchExternalJson, isCapacitorNative, isStandaloneEdition } from './storage';
 
 interface CitySnapshotPayload {
   city?: string;
   routes?: TransitRoute[];
   stops?: Record<string, StopPoint>;
+  stopsCompact?: Record<string, [string, string, number, number]>;
   physicalStops?: PhysicalStop[];
 }
 
 const cityStoreCache = new Map<CityId, Promise<ReferenceStore>>();
 const citySnapshotCache = new Map<CityId, Promise<CitySnapshotPayload>>();
+const cityShapesCache = new Map<CityId, Promise<Record<string, string>>>();
+let sgShapesCache: Promise<Record<string, string[]>> | null = null;
 const cityPhysicalStopsCache = new Map<CityId, PhysicalStop[]>();
-const routeStopsCache = new Map<string, Promise<{ stops: StopPoint[]; polyline?: [number, number][] }>>();
+const routeStopsCache = new Map<
+  string,
+  Promise<{ stops: StopPoint[]; polyline?: [number, number][]; provenance?: 'official' | 'road-routed' }>
+>();
 
 function citySnapshotUrl(cityId: CityId): string {
   const base = (import.meta.env.BASE_URL || '/').replace(/\/+$/, '');
   return `${base}/data/cities/${cityId}.json`;
 }
 
+function cityShapesUrl(cityId: CityId): string {
+  const base = (import.meta.env.BASE_URL || '/').replace(/\/+$/, '');
+  return `${base}/data/cities/${cityId}-shapes.json`;
+}
+
+function expandSnapshotStops(raw: CitySnapshotPayload): Record<string, StopPoint> {
+  if (raw.stops && Object.keys(raw.stops).length > 0) return raw.stops;
+  const out: Record<string, StopPoint> = {};
+  for (const [sid, tuple] of Object.entries(raw.stopsCompact || {})) {
+    if (!Array.isArray(tuple) || tuple.length < 4) continue;
+    const [nameEn, nameTc, lat, lng] = tuple;
+    out[sid] = {
+      id: sid,
+      name_en: nameEn,
+      name_tc: nameTc || nameEn,
+      lat: Number(lat),
+      lng: Number(lng),
+    };
+  }
+  return out;
+}
+
 async function loadCitySnapshot(cityId: CityId): Promise<CitySnapshotPayload> {
   if (!citySnapshotCache.has(cityId)) {
     const p = fetch(citySnapshotUrl(cityId))
-      .then((r) => (r.ok ? (r.json() as Promise<CitySnapshotPayload>) : { routes: [], stops: {}, physicalStops: [] }))
+      .then(async (r) => {
+        if (!r.ok) return { routes: [], stops: {}, physicalStops: [] };
+        const raw = (await r.json()) as CitySnapshotPayload;
+        return {
+          ...raw,
+          stops: expandSnapshotStops(raw),
+        };
+      })
       .catch(() => ({ routes: [], stops: {}, physicalStops: [] }));
     citySnapshotCache.set(cityId, p);
   }
   return citySnapshotCache.get(cityId)!;
+}
+
+async function loadCityShapes(cityId: CityId): Promise<Record<string, string>> {
+  if (cityId !== 'lon' && cityId !== 'syd' && cityId !== 'mel') return {};
+  if (!cityShapesCache.has(cityId)) {
+    const p = fetch(cityShapesUrl(cityId))
+      .then((r) => (r.ok ? (r.json() as Promise<Record<string, string>>) : {}))
+      .catch(() => ({}));
+    cityShapesCache.set(cityId, p);
+  }
+  return cityShapesCache.get(cityId)!;
+}
+
+async function loadSingaporeBusShapes(): Promise<Record<string, string[]>> {
+  if (!sgShapesCache) {
+    sgShapesCache = fetchExternalJson<Record<string, string[]>>('https://data.busrouter.sg/v1/routes.min.json', {
+      useProxy: false,
+      timeoutMs: 12000,
+    }).catch(() => ({}));
+  }
+  return sgShapesCache;
+}
+
+export async function loadCityRoutePolyline(
+  cityId: CityId,
+  route: TransitRoute,
+  stops: { lat: number; lng: number }[]
+): Promise<{ polyline: [number, number][]; provenance: 'official' } | null> {
+  if (cityId === 'sg' && route.operator === 'SGBUS') {
+    const sgMap = await loadSingaporeBusShapes();
+    const arr = sgMap[route.route];
+    const enc = Array.isArray(arr) ? arr[route.bound === 'I' && arr.length > 1 ? 1 : 0] : '';
+    if (enc) {
+      const pts = decodeGooglePolyline(enc);
+      if (pts.length >= 2 && isPolylineAlignedWithStops(pts, stops, 650)) {
+        return { polyline: pts, provenance: 'official' };
+      }
+    }
+    return null;
+  }
+
+  if (cityId === 'lon' || cityId === 'syd' || cityId === 'mel') {
+    const shapes = await loadCityShapes(cityId);
+    const maxErr = route.cityMode === 'mtr' || route.cityMode === 'ferry' ? 950 : 650;
+    const directEnc = shapes[route.id];
+    if (directEnc) {
+      const pts = decodeGooglePolyline(directEnc);
+      if (pts.length >= 2 && isPolylineAlignedWithStops(pts, stops, maxErr)) {
+        return { polyline: pts, provenance: 'official' };
+      }
+    }
+    const prefix = `${route.operator}|`;
+    for (const [k, enc] of Object.entries(shapes)) {
+      if (!k.startsWith(prefix)) continue;
+      if (!k.includes(route.externalLineId || route.route)) continue;
+      const pts = decodeGooglePolyline(enc);
+      if (pts.length >= 2 && isPolylineAlignedWithStops(pts, stops, maxErr)) {
+        return { polyline: pts, provenance: 'official' };
+      }
+    }
+  }
+  return null;
 }
 
 function createEmptyOperatorMap(): Record<OperatorCode, TransitRoute[]> {
@@ -449,24 +547,30 @@ export async function hydrateCityRouteStops(
   store: ReferenceStore,
   route: TransitRoute,
   dirOverride?: 'outbound' | 'inbound'
-): Promise<{ stops: StopPoint[]; polyline?: [number, number][] }> {
+): Promise<{ stops: StopPoint[]; polyline?: [number, number][]; provenance?: 'official' | 'road-routed' }> {
   if (route.stopsLoaded && route.stops.length > 0 && !dirOverride) {
     const existing = route.stops
       .map((sid) => store.stopsByOp[route.operator]?.[sid] || store.allStopsById.get(sid))
       .filter((s): s is StopPoint => Boolean(s));
-    if (existing.length > 0) return { stops: existing };
+    if (existing.length > 0) {
+      const polyRes = await loadCityRoutePolyline(cityId, route, existing).catch(() => null);
+      return polyRes
+        ? { stops: existing, polyline: polyRes.polyline, provenance: polyRes.provenance }
+        : { stops: existing };
+    }
   }
 
   const dir = dirOverride || route.directionName || 'outbound';
   const cacheKey = `${cityId}:${route.id}:${dir}`;
   if (!routeStopsCache.has(cacheKey)) {
-    const p = (async () => {
+    const p = (async (): Promise<{ stops: StopPoint[]; polyline?: [number, number][]; provenance?: 'official' | 'road-routed' }> => {
       if (isStandaloneEdition()) {
         if (cityId === 'lon' && route.externalLineId) {
           try {
             const res = await fetchExternalJson<{
               stations?: { stationId?: string; id?: string; name: string; lat: number; lon: number }[];
               orderedLineRoutes?: { naptanIds?: string[] }[];
+              lineStrings?: string[];
             }>(
               `https://api.tfl.gov.uk/Line/${encodeURIComponent(route.externalLineId)}/Route/Sequence/${dir}`
             );
@@ -479,7 +583,24 @@ export async function hydrateCityRouteStops(
             }
             const ids: string[] = res.orderedLineRoutes?.[0]?.naptanIds || Array.from(byId.keys());
             const stops = ids.map((id) => byId.get(id)).filter((x): x is StopPoint => Boolean(x));
-            if (stops.length > 0) return { stops };
+            let polyline: [number, number][] | undefined;
+            if (Array.isArray(res.lineStrings) && res.lineStrings[0]) {
+              try {
+                const rings = JSON.parse(res.lineStrings[0]) as number[][][];
+                const ring = Array.isArray(rings?.[0]?.[0]) ? rings[0] : (rings as unknown as number[][]);
+                const pts = (ring || [])
+                  .filter((pt) => Array.isArray(pt) && pt.length >= 2)
+                  .map((pt) => [Number(pt[1]), Number(pt[0])] as [number, number]);
+                if (pts.length >= 2) polyline = pts;
+              } catch {
+                // ignore
+              }
+            }
+            if (stops.length > 0) {
+              return polyline
+                ? { stops, polyline, provenance: 'official' }
+                : { stops };
+            }
           } catch {
             // fallback to snapshot below
           }
@@ -521,6 +642,7 @@ export async function hydrateCityRouteStops(
             if (tripId) {
               const td = await fetchExternalJson<{
                 response?: {
+                  trip?: { shapeId?: string };
                   pattern?: { stop?: { id?: string; code?: string; fullName?: string; name?: { station_name?: string }; coordinates?: { lat?: number; lon?: number } } }[];
                 };
               }>(`https://anytrip.com.au/api/v3/region/${region}/trip/${encodeURIComponent(tripId)}`);
@@ -533,7 +655,23 @@ export async function hydrateCityRouteStops(
                 const nm = String(sp.name?.station_name || sp.fullName || sp.id);
                 stops.push({ id: String(sp.id), code: sp.code || sp.id, name_en: nm, name_tc: nm, lat, lng });
               }
-              if (stops.length > 0) return { stops };
+              let polyline: [number, number][] | undefined;
+              const shapeId = td?.response?.trip?.shapeId;
+              if (shapeId && stops.length >= 2) {
+                const shRes = await fetchExternalJson<{ response?: { shape?: { enc?: string } } }>(
+                  `https://anytrip.com.au/api/v3/region/${region}/shape/${encodeURIComponent(shapeId)}`
+                ).catch(() => null);
+                const enc = shRes?.response?.shape?.enc;
+                if (enc) {
+                  const pts = decodeGooglePolyline(enc);
+                  if (pts.length >= 2 && isPolylineAlignedWithStops(pts, stops, 900)) {
+                    polyline = pts;
+                  }
+                }
+              }
+              if (stops.length > 0) {
+                return polyline ? { stops, polyline, provenance: 'official' } : { stops };
+              }
             }
           } catch {
             // fallback to snapshot below
@@ -541,21 +679,41 @@ export async function hydrateCityRouteStops(
         }
         const snap = await loadCitySnapshot(cityId);
         const snapStops = findSnapshotStops(snap, route);
-        return { stops: snapStops };
+        const polyRes = snapStops.length >= 2 ? await loadCityRoutePolyline(cityId, route, snapStops).catch(() => null) : null;
+        return polyRes
+          ? { stops: snapStops, polyline: polyRes.polyline, provenance: polyRes.provenance }
+          : { stops: snapStops };
       }
 
-      const srvRes = await callCityAction<{ stops: StopPoint[]; polyline?: [number, number][] }>('cityRouteStops', {
+      const srvRes = await callCityAction<{
+        stops: StopPoint[];
+        polyline?: [number, number][];
+        provenance?: 'official' | 'road-routed';
+      }>('cityRouteStops', {
         city: cityId,
         routeId: route.id,
+        route: route.route,
+        bound: route.bound || 'O',
         externalLineId: route.externalLineId,
         externalTripId: route.externalTripId,
         dir,
         goBack: route.goBack || '0',
-      }).catch(() => ({ stops: [] as StopPoint[] }));
-      if ((srvRes.stops?.length || 0) > 0) return srvRes;
+      }).catch(() => ({ stops: [] as StopPoint[], polyline: undefined, provenance: undefined }));
+
+      if ((srvRes.stops?.length || 0) > 0) {
+        if (srvRes.polyline && srvRes.polyline.length >= 2) return srvRes;
+        const polyRes = await loadCityRoutePolyline(cityId, route, srvRes.stops).catch(() => null);
+        return polyRes
+          ? { stops: srvRes.stops, polyline: polyRes.polyline, provenance: polyRes.provenance }
+          : srvRes;
+      }
 
       const snap = await loadCitySnapshot(cityId);
-      return { stops: findSnapshotStops(snap, route) };
+      const snapStops = findSnapshotStops(snap, route);
+      const polyRes = snapStops.length >= 2 ? await loadCityRoutePolyline(cityId, route, snapStops).catch(() => null) : null;
+      return polyRes
+        ? { stops: snapStops, polyline: polyRes.polyline, provenance: polyRes.provenance }
+        : { stops: snapStops };
     })().catch((err) => {
       routeStopsCache.delete(cacheKey);
       throw err;
