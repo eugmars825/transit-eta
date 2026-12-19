@@ -703,6 +703,16 @@ export const RouteDetail: React.FC<RouteDetailProps> = ({
                   <span style={{ fontSize: 12, color: 'var(--gq-secondary)' }}>{lang === 'tc' ? '優惠車費' : 'Concessionary'}</span>{' '}
                   <span className="gq-mono" style={{ fontSize: 14, color: 'var(--gq-ink)', fontWeight: 500 }}>{fs.concession}</span>
                 </div>
+                {fs.noteUrl && fs.noteText && (
+                  <a
+                    href={fs.noteUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{ fontSize: 12, color: 'var(--gq-teal-text)', minHeight: 44, display: 'inline-flex', alignItems: 'center', flexBasis: '100%' }}
+                  >
+                    {fs.noteText}
+                  </a>
+                )}
               </div>
             );
           })()}

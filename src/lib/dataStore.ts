@@ -438,6 +438,9 @@ export function formatFareLine(route: TransitRoute, seqIdx: number, lang: Lang):
 export interface FareSummary {
   adult: string;
   concession: string;
+  /** Optional pointer to an official fare table when no single fare exists. */
+  noteUrl?: string;
+  noteText?: string;
 }
 
 const ELDERLY_SCHEME_OPS = new Set(['KMB', 'LWB', 'CTB', 'NLB', 'GMB', 'RMB', 'MTRB']);
@@ -449,7 +452,15 @@ export function getFareSummary(route: TransitRoute, lang: Lang): FareSummary | n
   const unknownAdult = tc ? '視乎行程' : 'Varies by trip';
   const unknownConc = tc ? '請向營辦商查詢' : 'Ask operator';
   if (route.operator === 'MTR' || route.operator === 'LRT') {
-    return { adult: unknownAdult, concession: tc ? '視乎行程及八達通類別' : 'Varies by trip and Octopus type' };
+    const isMtr = route.operator === 'MTR';
+    return {
+      adult: unknownAdult,
+      concession: tc ? '視乎行程及八達通類別' : 'Varies by trip and Octopus type',
+      noteUrl: 'https://www.mtr.com.hk/en/customer/jp/index.php',
+      noteText: tc
+        ? (isMtr ? '車費按起訖站計算，請於港鐵行程及車費搜尋查看' : '車費按區間計算，請於港鐵行程及車費搜尋查看')
+        : (isMtr ? 'Fare depends on the two stations; check it in the MTR journey and fare planner' : 'Fare depends on zones; check it in the MTR journey and fare planner'),
+    };
   }
   if (route.operator === 'TRAM') {
     return { adult: '$3.3', concession: tc ? '$1.5 (長者/小童)' : '$1.5 (senior/child)' };

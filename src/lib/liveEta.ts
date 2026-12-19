@@ -237,7 +237,11 @@ export async function fetchMtrStationEta(line: string, stationCode: string, stor
         operatorLabel: lineMeta ? lineMeta.name_en : line,
         dest_en,
         dest_tc: stMeta?.name_tc || fb?.tc || dest_en,
-        kind: 'live_gps',
+        // Live only when the feed marks the row valid and its source is the plain "-".
+        // Any other value (e.g. "+") is not confirmed live, so it is shown as scheduled.
+        kind: String(row.valid ?? 'Y').toUpperCase() === 'N' || (row.source != null && String(row.source).trim() !== '-')
+          ? 'scheduled_estimate'
+          : 'live_gps',
         platform: String(row.plat || ''),
         direction: dir,
         lineName_en: lineMeta?.name_en || line,

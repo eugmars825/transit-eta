@@ -180,7 +180,7 @@ const RouteRow: React.FC<RouteRowProps> = ({
         }}
       >
         <span style={{ fontSize: 13, fontWeight: 400, color: 'var(--gq-secondary)', marginRight: 5 }}>
-          {toWord}
+          {toWord}{' '}
         </span>
         {destText}
       </div>
@@ -509,16 +509,39 @@ export const TransitSearch: React.FC<TransitSearchProps> = (props) => {
     const out = new Map<string, string>();
     for (const g of groups.values()) {
       if (g.length < 2) continue;
-      g.forEach((r, i) => {
-        const first = r.stops?.[0] ? store.stopsByOp[r.operator]?.[r.stops[0]] : undefined;
-        const st = r.serviceType || String(i + 1);
-        const stopTxt = first ? pickText(first.name_en, first.name_tc, lang) : '';
-        out.set(
-          r.id,
-          lang === 'tc'
-            ? `班次類型 ${st}${stopTxt ? ` · 首站 ${stopTxt}` : ''}`
-            : `Service type ${st}${stopTxt ? ` · starts at ${stopTxt}` : ''}`
-        );
+      const stopName = (r: TransitRoute, idx: number): string => {
+        const id = idx < 0 ? r.stops?.[r.stops.length - 1] : r.stops?.[idx];
+        const st = id ? store.stopsByOp[r.operator]?.[id] : undefined;
+        return st ? pickText(st.name_en, st.name_tc, lang) : '';
+      };
+      const info = g.map((r) => ({
+        r,
+        first: stopName(r, 0),
+        last: stopName(r, -1),
+        count: r.stops?.length ?? 0,
+        jt: r.jt != null ? String(r.jt) : '',
+        st: r.serviceType || '',
+      }));
+      const differs = (f: (x: (typeof info)[number]) => string) => new Set(info.map(f)).size > 1;
+      const dFirst = differs((x) => x.first);
+      const dLast = differs((x) => x.last);
+      const dCount = differs((x) => String(x.count));
+      const dJt = differs((x) => x.jt);
+      const dSt = differs((x) => x.st);
+      const tc = lang === 'tc';
+      info.forEach((x, i) => {
+        const parts: string[] = [];
+        if (dSt && x.st) parts.push(tc ? `班次類型 ${x.st}` : `Service type ${x.st}`);
+        if (dFirst && x.first) parts.push(tc ? `首站 ${x.first}` : `starts at ${x.first}`);
+        if (dLast && x.last) parts.push(tc ? `末站 ${x.last}` : `ends at ${x.last}`);
+        if (dCount && x.count) parts.push(tc ? `${x.count} 站` : `${x.count} stops`);
+        if (dJt && x.jt) parts.push(tc ? `約 ${x.jt} 分鐘` : `~${x.jt} min`);
+        // Nothing real differs: keep rows distinct with their position in the group.
+        if (parts.length === 0) {
+          parts.push(tc ? `變體 ${i + 1}/${g.length}` : `Variant ${i + 1} of ${g.length}`);
+          if (x.count) parts.push(tc ? `${x.count} 站` : `${x.count} stops`);
+        }
+        out.set(x.r.id, parts.join(' · '));
       });
     }
     return out;
@@ -965,7 +988,9 @@ export const TransitSearch: React.FC<TransitSearchProps> = (props) => {
             )}
 
             {customRedRoutes.length === 0 ? (
-              <p style={{ margin: 0, fontSize: 13, color: 'var(--gq-secondary)' }}>{c.creditsBody}</p>
+              <p style={{ margin: 0, fontSize: 13, color: 'var(--gq-secondary)' }}>
+                {lang === 'tc' ? '尚未新增自訂紅色小巴路線。' : 'No custom red minibus routes yet.'}
+              </p>
             ) : (
               customRedRoutes.map((cr, idx) => (
                 <div
