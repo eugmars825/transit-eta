@@ -820,7 +820,7 @@ export const RouteDetail: React.FC<RouteDetailProps> = ({
                             <span style={{ fontSize: 13.5, fontWeight: 500 }}>{c.liveArrivalsTitle}</span>
                           </div>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                            {lastUpdatedAt && (
+                            {lastUpdatedAt && !etaResult?.unavailable && (
                               <span className="gq-mono" style={{ fontSize: 11.5, color: 'var(--gq-secondary)' }}>
                                 {c.updatedAtLabel} {formatClockTime(lastUpdatedAt)}
                               </span>

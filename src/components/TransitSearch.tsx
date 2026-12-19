@@ -501,7 +501,8 @@ export const TransitSearch: React.FC<TransitSearchProps> = (props) => {
   const variantLabels = useMemo(() => {
     const groups = new Map<string, TransitRoute[]>();
     for (const r of store.routes) {
-      const k = `${r.operator}|${r.route}|${r.orig_en}|${r.dest_en}`;
+      const norm = (t: string) => (t || '').toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, '');
+      const k = `${r.operator}|${r.route}|${norm(r.orig_en)}|${norm(r.dest_en)}`;
       const g = groups.get(k);
       if (g) g.push(r);
       else groups.set(k, [r]);
@@ -520,13 +521,17 @@ export const TransitSearch: React.FC<TransitSearchProps> = (props) => {
         last: stopName(r, -1),
         count: r.stops?.length ?? 0,
         jt: r.jt != null ? String(r.jt) : '',
+        via: stopName(r, Math.floor((r.stops?.length ?? 0) / 2)),
+        second: stopName(r, 1),
         st: r.serviceType || '',
       }));
       const differs = (f: (x: (typeof info)[number]) => string) => new Set(info.map(f)).size > 1;
       const dFirst = differs((x) => x.first);
       const dLast = differs((x) => x.last);
       const dCount = differs((x) => String(x.count));
-      const dJt = differs((x) => x.jt);
+      const dJt = info.every((x) => x.jt) && differs((x) => x.jt);
+      const dSecond = differs((x) => x.second);
+      const dVia = differs((x) => x.via);
       const dSt = differs((x) => x.st);
       const tc = lang === 'tc';
       info.forEach((x, i) => {
@@ -536,6 +541,11 @@ export const TransitSearch: React.FC<TransitSearchProps> = (props) => {
         if (dLast && x.last) parts.push(tc ? `末站 ${x.last}` : `ends at ${x.last}`);
         if (dCount && x.count) parts.push(tc ? `${x.count} 站` : `${x.count} stops`);
         if (dJt && x.jt) parts.push(tc ? `約 ${x.jt} 分鐘` : `~${x.jt} min`);
+        // Same endpoints and counts: use the route path itself to tell rows apart.
+        if (parts.length === 0 || (!dFirst && !dLast && !dSt && !dJt && dCount === false)) {
+          if (dSecond && x.second) parts.push(tc ? `經 ${x.second}` : `via ${x.second}`);
+          else if (dVia && x.via) parts.push(tc ? `經 ${x.via}` : `via ${x.via}`);
+        }
         // Nothing real differs: keep rows distinct with their position in the group.
         if (parts.length === 0) {
           parts.push(tc ? `變體 ${i + 1}/${g.length}` : `Variant ${i + 1} of ${g.length}`);
