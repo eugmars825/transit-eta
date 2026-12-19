@@ -232,6 +232,8 @@ function findSnapshotStops(snap: CitySnapshotPayload, route: TransitRoute): Stop
 }
 
 async function callCityAction<T>(action: string, params: Record<string, unknown>): Promise<T> {
+  // The static PWA has no backend: never call /api (or any dev server); callers fall back to bundled data.
+  if (isStandaloneEdition()) throw new Error(`${action}: no backend in standalone edition`);
   const resp = await fetch(`/api/action/${action}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

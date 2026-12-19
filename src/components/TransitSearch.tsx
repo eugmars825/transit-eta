@@ -100,6 +100,7 @@ interface RouteRowProps {
   origText: string;
   toWord: string;
   isLast?: boolean;
+  subLabel?: string;
   onClick: () => void;
 }
 
@@ -111,6 +112,7 @@ const RouteRow: React.FC<RouteRowProps> = ({
   origText,
   toWord,
   isLast = false,
+  subLabel,
   onClick,
 }) => (
   <button
@@ -178,7 +180,7 @@ const RouteRow: React.FC<RouteRowProps> = ({
         }}
       >
         <span style={{ fontSize: 13, fontWeight: 400, color: 'var(--gq-secondary)', marginRight: 5 }}>
-          {toWord}
+          {toWord}{' '}
         </span>
         {destText}
       </div>
@@ -195,6 +197,15 @@ const RouteRow: React.FC<RouteRowProps> = ({
       >
         {origText}
       </div>
+      {subLabel && (
+        <div
+          data-route-variant="true"
+          className="gq-mono"
+          style={{ fontSize: 11.5, color: 'var(--gq-secondary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+        >
+          {subLabel}
+        </div>
+      )}
     </div>
 
     <span style={{ color: 'var(--gq-secondary)', display: 'inline-flex', flexShrink: 0 }}>
@@ -486,6 +497,66 @@ export const TransitSearch: React.FC<TransitSearchProps> = (props) => {
     [favourites]
   );
 
+  // Rows that would look identical (same operator, number, origin and destination) get a variant label.
+  const variantLabels = useMemo(() => {
+    const groups = new Map<string, TransitRoute[]>();
+    for (const r of store.routes) {
+      const norm = (t: string) => (t || '').toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, '');
+      const k = `${r.operator}|${r.route}|${norm(r.orig_en)}|${norm(r.dest_en)}`;
+      const g = groups.get(k);
+      if (g) g.push(r);
+      else groups.set(k, [r]);
+    }
+    const out = new Map<string, string>();
+    for (const g of groups.values()) {
+      if (g.length < 2) continue;
+      const stopName = (r: TransitRoute, idx: number): string => {
+        const id = idx < 0 ? r.stops?.[r.stops.length - 1] : r.stops?.[idx];
+        const st = id ? store.stopsByOp[r.operator]?.[id] : undefined;
+        return st ? pickText(st.name_en, st.name_tc, lang) : '';
+      };
+      const info = g.map((r) => ({
+        r,
+        first: stopName(r, 0),
+        last: stopName(r, -1),
+        count: r.stops?.length ?? 0,
+        jt: r.jt != null ? String(r.jt) : '',
+        via: stopName(r, Math.floor((r.stops?.length ?? 0) / 2)),
+        second: stopName(r, 1),
+        st: r.serviceType || '',
+      }));
+      const differs = (f: (x: (typeof info)[number]) => string) => new Set(info.map(f)).size > 1;
+      const dFirst = differs((x) => x.first);
+      const dLast = differs((x) => x.last);
+      const dCount = differs((x) => String(x.count));
+      const dJt = info.every((x) => x.jt) && differs((x) => x.jt);
+      const dSecond = differs((x) => x.second);
+      const dVia = differs((x) => x.via);
+      const dSt = differs((x) => x.st);
+      const tc = lang === 'tc';
+      info.forEach((x, i) => {
+        const parts: string[] = [];
+        if (dSt && x.st) parts.push(tc ? `班次類型 ${x.st}` : `Service type ${x.st}`);
+        if (dFirst && x.first) parts.push(tc ? `首站 ${x.first}` : `starts at ${x.first}`);
+        if (dLast && x.last) parts.push(tc ? `末站 ${x.last}` : `ends at ${x.last}`);
+        if (dCount && x.count) parts.push(tc ? `${x.count} 站` : `${x.count} stops`);
+        if (dJt && x.jt) parts.push(tc ? `約 ${x.jt} 分鐘` : `~${x.jt} min`);
+        // Same endpoints and counts: use the route path itself to tell rows apart.
+        if (parts.length === 0 || (!dFirst && !dLast && !dSt && !dJt && dCount === false)) {
+          if (dSecond && x.second) parts.push(tc ? `經 ${x.second}` : `via ${x.second}`);
+          else if (dVia && x.via) parts.push(tc ? `經 ${x.via}` : `via ${x.via}`);
+        }
+        // Nothing real differs: keep rows distinct with their position in the group.
+        if (parts.length === 0) {
+          parts.push(tc ? `變體 ${i + 1}/${g.length}` : `Variant ${i + 1} of ${g.length}`);
+          if (x.count) parts.push(tc ? `${x.count} 站` : `${x.count} stops`);
+        }
+        out.set(x.r.id, parts.join(' · '));
+      });
+    }
+    return out;
+  }, [store.routes, store.stopsByOp, lang]);
+
   const renderOperatorLabel = (r: TransitRoute): string => {
     if (r.operator === 'FERRY' && r.ferryOperator) {
       return lang === 'en' ? sanitizeEnDisplay(r.ferryOperator, 'Ferry') : r.ferryOperator;
@@ -652,6 +723,26 @@ export const TransitSearch: React.FC<TransitSearchProps> = (props) => {
               </button>
             </div>
           </div>
+
+          {(cityLoading || cityError) && (
+            <div
+              data-saved-status={cityLoading ? 'loading' : 'error'}
+              role="status"
+              style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: 13.5, color: cityError && !cityLoading ? 'var(--gq-ink)' : 'var(--gq-secondary)' }}
+            >
+              <span>{cityLoading ? c.loadingCityData : cityError}</span>
+              {!cityLoading && cityError && (
+                <button
+                  type="button"
+                  onClick={onRetryCityLoad}
+                  className="gq-chip gq-chip--outlined"
+                  style={{ height: 44, padding: '0 14px', fontSize: 13 }}
+                >
+                  {c.cityDataRetry}
+                </button>
+              )}
+            </div>
+          )}
 
           <GraphiteModule
             title={c.pinnedStopsTitle}
@@ -907,7 +998,9 @@ export const TransitSearch: React.FC<TransitSearchProps> = (props) => {
             )}
 
             {customRedRoutes.length === 0 ? (
-              <p style={{ margin: 0, fontSize: 13, color: 'var(--gq-secondary)' }}>{c.creditsBody}</p>
+              <p style={{ margin: 0, fontSize: 13, color: 'var(--gq-secondary)' }}>
+                {lang === 'tc' ? '尚未新增自訂紅色小巴路線。' : 'No custom red minibus routes yet.'}
+              </p>
             ) : (
               customRedRoutes.map((cr, idx) => (
                 <div
@@ -1275,7 +1368,21 @@ export const TransitSearch: React.FC<TransitSearchProps> = (props) => {
                 <AsteriskIcon size={18} />
                 <p style={{ margin: 0, fontSize: 19, fontWeight: 300, lineHeight: 1.35, color: 'var(--gq-ink)' }}>
                   {c.noMatchingRoutes}
+                  {query.trim() ? ` "${query.trim()}"` : ''}
                 </p>
+                {(query.trim() || modeTab !== 'all') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onQueryChange('');
+                      onModeTabChange('all');
+                    }}
+                    className="gq-chip gq-chip--outlined"
+                    style={{ height: 44, padding: '0 14px', fontSize: 13 }}
+                  >
+                    {lang === 'tc' ? '清除搜尋及篩選' : 'Clear search and filter'}
+                  </button>
+                )}
               </div>
             ) : (
               <div className="gq-module" style={{ padding: '4px 18px' }}>
@@ -1287,6 +1394,7 @@ export const TransitSearch: React.FC<TransitSearchProps> = (props) => {
                     operatorLabel={renderOperatorLabel(r)}
                     destText={pickText(r.dest_en, r.dest_tc, lang)}
                     origText={pickText(r.orig_en, r.orig_tc, lang)}
+                    subLabel={variantLabels.get(r.id)}
                     toWord={c.toPrefix}
                     isLast={idx === visibleRoutes.length - 1}
                     onClick={() => onOpenRoute(r)}

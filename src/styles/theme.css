@@ -19,7 +19,8 @@
   --gq-ink: #F5F5F3;
   --gq-text: #D9D9D6;
   --gq-secondary: #9A9A97;
-  --gq-tertiary: #6A6A68;
+  --gq-tertiary: #8E8E8B;
+  --gq-teal-text: #22B8CF;
 
   /* Verbatim Graphite Query Accent */
   --gq-teal: #22B8CF;
@@ -101,8 +102,9 @@
   --gq-outline: #B9B9B6;
   --gq-ink: #141414;
   --gq-text: #2B2B2B;
-  --gq-secondary: #6E6E6E;
-  --gq-tertiary: #9A9A9A;
+  --gq-secondary: #5F5F5F;
+  --gq-tertiary: #666666;
+  --gq-teal-text: #0A6577;
 
   /* Verbatim Graphite Query Accent */
   --gq-teal: #22B8CF;
@@ -648,4 +650,46 @@ textarea {
 
 .leaflet-control-attribution a {
   color: var(--text-secondary) !important;
+}
+
+
+/* Touch targets: every interactive control is at least 44x44 CSS px */
+button:not([data-stop-dot]):not([data-physical-stop]),
+[role="button"],
+[role="tab"],
+.gq-chip,
+select,
+input[type="checkbox"],
+input[type="radio"] {
+  min-height: 44px !important;
+  min-width: 44px !important;
+}
+input[type="text"],
+input[type="search"],
+input:not([type]) {
+  min-height: 44px !important;
+}
+
+/* Map attribution must stay visible; its inline links are exempt from the 44px rule */
+.leaflet-control-attribution a {
+  min-height: 0 !important;
+  min-width: 0 !important;
+}
+
+/* Map pins keep their small visible dot; a transparent 44px hit area sits around it */
+button[data-stop-dot],
+button[data-physical-stop] {
+  min-height: 0 !important;
+  min-width: 0 !important;
+}
+button[data-stop-dot]::after,
+button[data-physical-stop]::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 44px;
+  height: 44px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
 }

@@ -13,7 +13,7 @@ import type {
   TransitRoute,
 } from '../types/transit';
 import { hydrateCityRouteStops, loadCityRoutePolyline } from '../lib/cityStore';
-import { formatFareLine, getShapeForRoute, havMeters, type ReferenceStore } from '../lib/dataStore';
+import { formatFareLine, getFareSummary, getShapeForRoute, havMeters, type ReferenceStore } from '../lib/dataStore';
 import { fetchRouteStopEta, formatEtaClock, getScheduledBusDepartures, getScheduledFerryDepartures, useNoFlickerEta } from '../lib/liveEta';
 import { COPY, OPERATOR_LABELS, pickText, sanitizeEnDisplay } from '../lib/i18n';
 import { resolveRouteLineColor } from '../styles/tokens';
@@ -649,11 +649,6 @@ export const RouteDetail: React.FC<RouteDetailProps> = ({
           {route.operator === 'RMB' && (
             <div className="gq-module" style={{ padding: '14px 18px' }}>
               <div style={{ fontSize: 13.5, fontWeight: 400, color: 'var(--gq-ink)' }}>{c.unscheduledRmb}</div>
-              {route.fare != null && (
-                <div className="gq-mono" style={{ marginTop: 4, fontSize: 12.5, color: 'var(--gq-secondary)' }}>
-                  {c.farePrefix}: ${route.fare.toFixed(1)} · {c.concessionLabel}
-                </div>
-              )}
             </div>
           )}
 
@@ -689,6 +684,38 @@ export const RouteDetail: React.FC<RouteDetailProps> = ({
               </div>
             </GraphiteModule>
           )}
+
+          {/* Fare summary: shown once, above the stop list */}
+          {(() => {
+            const fs = getFareSummary(route, lang);
+            if (!fs) return null;
+            return (
+              <div
+                data-fare-summary="true"
+                className="gq-module"
+                style={{ padding: '12px 16px', display: 'flex', flexWrap: 'wrap', gap: '6px 24px', alignItems: 'baseline' }}
+              >
+                <div>
+                  <span style={{ fontSize: 12, color: 'var(--gq-secondary)' }}>{lang === 'tc' ? '成人車費' : 'Adult fare'}</span>{' '}
+                  <span className="gq-mono" style={{ fontSize: 14, color: 'var(--gq-ink)', fontWeight: 500 }}>{fs.adult}</span>
+                </div>
+                <div>
+                  <span style={{ fontSize: 12, color: 'var(--gq-secondary)' }}>{lang === 'tc' ? '優惠車費' : 'Concessionary'}</span>{' '}
+                  <span className="gq-mono" style={{ fontSize: 14, color: 'var(--gq-ink)', fontWeight: 500 }}>{fs.concession}</span>
+                </div>
+                {fs.noteUrl && fs.noteText && (
+                  <a
+                    href={fs.noteUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{ fontSize: 12, color: 'var(--gq-teal-text)', minHeight: 44, display: 'inline-flex', alignItems: 'center', flexBasis: '100%' }}
+                  >
+                    {fs.noteText}
+                  </a>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Main Stops Graphite Module (zero numbers on stop rows) */}
           <div className="gq-module" style={{ padding: '4px 0' }}>
@@ -793,7 +820,7 @@ export const RouteDetail: React.FC<RouteDetailProps> = ({
                             <span style={{ fontSize: 13.5, fontWeight: 500 }}>{c.liveArrivalsTitle}</span>
                           </div>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                            {lastUpdatedAt && (
+                            {lastUpdatedAt && !etaResult?.unavailable && (
                               <span className="gq-mono" style={{ fontSize: 11.5, color: 'var(--gq-secondary)' }}>
                                 {c.updatedAtLabel} {formatClockTime(lastUpdatedAt)}
                               </span>
@@ -944,7 +971,7 @@ export const RouteDetail: React.FC<RouteDetailProps> = ({
                                         flexShrink: 0,
                                       }}
                                     >
-                                      {eta.operatorLabel}
+                                      {route.operator === 'MTR' ? pickText(eta.lineName_en, eta.lineName_tc, lang, eta.operatorLabel) : eta.operatorLabel}
                                     </span>
                                     <span
                                       style={{
@@ -955,9 +982,16 @@ export const RouteDetail: React.FC<RouteDetailProps> = ({
                                         whiteSpace: 'nowrap',
                                       }}
                                     >
-                                      {destDisplay ? `${c.toPrefix} ${destDisplay}` : etaKindLabel(eta, lang)}
+                                      {destDisplay ? `${c.toPrefix} ${destDisplay}` : ''}
+                                      {eta.platform ? ` · ${lang === 'tc' ? '月台' : 'Platform'} ${eta.platform}` : ''}
                                       {eta.cars ? ` · ${c.carsLabel(eta.cars)}` : ''}
                                       {remarkText ? ` · ${remarkText}` : ''}
+                                    </span>
+                                    <span
+                                      data-eta-kind={isLive ? 'live' : 'scheduled'}
+                                      style={{ fontSize: 11.5, color: isLive ? 'var(--gq-teal-text)' : 'var(--gq-secondary)', flexShrink: 0 }}
+                                    >
+                                      {etaKindLabel(eta, lang)}
                                     </span>
                                   </div>
                                   <span
@@ -977,7 +1011,15 @@ export const RouteDetail: React.FC<RouteDetailProps> = ({
                             })}
                           </>
                         ) : (
-                          <div style={{ fontSize: 13, color: 'var(--gq-secondary)' }}>{c.etaUnavailable}</div>
+                          <div data-eta-unavailable="true" style={{ fontSize: 13, color: 'var(--gq-secondary)' }}>
+                            <span className="gq-mono" style={{ color: 'var(--gq-ink)' }}>–</span>{' '}
+                            {c.etaUnavailable}
+                            {etaResult?.unavailable
+                              ? ` · ${pickText(etaResult.unavailable.en, etaResult.unavailable.tc, lang)}`
+                              : hasSettled
+                              ? ` · ${lang === 'tc' ? '暫時沒有即時班次' : 'no upcoming departures reported'}`
+                              : ''}
+                          </div>
                         )}
                       </div>
 

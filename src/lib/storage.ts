@@ -80,6 +80,7 @@ function testHeaders(): Record<string, string> {
 }
 
 async function callAction<T>(name: string, payload?: unknown): Promise<T> {
+  if (isStandaloneEdition()) throw new Error(`${name}: no backend in standalone edition`);
   const resp = await fetch(`/api/action/${name}`, {
     method: payload !== undefined ? 'POST' : 'GET',
     headers: {

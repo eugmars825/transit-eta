@@ -94,19 +94,34 @@ export const StopsView: React.FC<StopsViewProps> = ({
     }));
   }, [cityId]);
 
+  const [stopsLoading, setStopsLoading] = useState(false);
+  const [stopsError, setStopsError] = useState(false);
+  const [stopsRetry, setStopsRetry] = useState(0);
+
   useEffect(() => {
     if (cityId === 'hk' || state.searchText.trim()) {
       setLiveCityStops(null);
+      setStopsLoading(false);
+      setStopsError(false);
       return;
     }
     let cancelled = false;
-    fetchCityNearbyStops(cityId, activeCenter.lat, activeCenter.lng, state.radius).then((res) => {
-      if (!cancelled) setLiveCityStops(res);
-    });
+    setStopsLoading(true);
+    setStopsError(false);
+    fetchCityNearbyStops(cityId, activeCenter.lat, activeCenter.lng, state.radius)
+      .then((res) => {
+        if (!cancelled) setLiveCityStops(res);
+      })
+      .catch(() => {
+        if (!cancelled) setStopsError(true);
+      })
+      .finally(() => {
+        if (!cancelled) setStopsLoading(false);
+      });
     return () => {
       cancelled = true;
     };
-  }, [cityId, activeCenter.lat, activeCenter.lng, state.radius, state.searchText]);
+  }, [cityId, activeCenter.lat, activeCenter.lng, state.radius, state.searchText, stopsRetry]);
 
   useEffect(() => {
     const onResize = () => setIsWide(window.innerWidth >= 1024);
@@ -429,8 +444,29 @@ export const StopsView: React.FC<StopsViewProps> = ({
                 padding: '12px 20px var(--scroll-end-gap) 20px',
               }}
             >
-              {displayedStops.length === 0 ? (
-                <div style={{ padding: '20px 4px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {displayedStops.length === 0 && stopsLoading ? (
+                <div data-stops-state="loading" role="status" style={{ padding: '20px 4px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <AsteriskIcon size={17} />
+                  <p style={{ margin: 0, fontSize: 16, fontWeight: 300, color: 'var(--gq-secondary)' }}>
+                    {lang === 'tc' ? '正在載入附近車站...' : 'Loading nearby stops...'}
+                  </p>
+                </div>
+              ) : displayedStops.length === 0 && stopsError ? (
+                <div data-stops-state="error" style={{ padding: '20px 4px', display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'flex-start' }}>
+                  <p style={{ margin: 0, fontSize: 16, color: 'var(--gq-ink)' }}>
+                    {lang === 'tc' ? '無法載入附近車站。' : 'Could not load nearby stops.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setStopsRetry((n) => n + 1)}
+                    className="gq-chip gq-chip--outlined"
+                    style={{ height: 44, padding: '0 14px', fontSize: 13 }}
+                  >
+                    {lang === 'tc' ? '重試' : 'Retry'}
+                  </button>
+                </div>
+              ) : displayedStops.length === 0 ? (
+                <div data-stops-state="empty" style={{ padding: '20px 4px', display: 'flex', flexDirection: 'column', gap: 10 }}>
                   <AsteriskIcon size={17} />
                   <p style={{ margin: 0, fontSize: 18, fontWeight: 300, lineHeight: 1.35, color: 'var(--gq-ink)' }}>
                     {c.noNearbyStops}

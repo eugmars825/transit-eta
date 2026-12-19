@@ -134,6 +134,9 @@ export interface EtaEntry {
   isDelay?: boolean;
   vessel?: string;
   ferryClass?: string;
+  direction?: 'UP' | 'DOWN';
+  lineName_en?: string;
+  lineName_tc?: string;
 }
 
 export interface FavouriteItem {

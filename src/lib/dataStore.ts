@@ -71,19 +71,26 @@ export function loadReferenceData(): Promise<ReferenceStore> {
       fetchJson<Record<string, { f: string; prov: string }>>('shapes-manifest.json'),
     ]);
 
-    const mtrAsRoutes: TransitRoute[] = mtr.lines.map((ml) => ({
+    // MTR stations are keyed by station code; give each a real id so ETA lookups never get `undefined`.
+    for (const [code, st] of Object.entries(mtr.stations)) {
+      if (!(st as { id?: string }).id) (st as { id?: string }).id = code;
+    }
+    const mtrAsRoutes: TransitRoute[] = mtr.lines.map((ml) => {
+      const lastCode = ml.stations[ml.stations.length - 1];
+      return {
       id: `MTR|${ml.code}`,
-      operator: 'MTR',
+      operator: 'MTR' as const,
       route: ml.code,
       bound: 'O',
       orig_en: mtr.stations[ml.stations[0]]?.name_en || ml.name_en,
       orig_tc: mtr.stations[ml.stations[0]]?.name_tc || ml.name_tc,
-      dest_en: ml.name_en,
-      dest_tc: ml.name_tc,
+      dest_en: mtr.stations[lastCode]?.name_en || ml.name_en,
+      dest_tc: mtr.stations[lastCode]?.name_tc || ml.name_tc,
       stops: ml.stations,
       color: ml.color,
       circular: false,
-    }));
+      };
+    });
 
     const routes: TransitRoute[] = [
       ...kmb.routes,
@@ -407,6 +414,7 @@ export function getStopPoint(store: ReferenceStore, op: OperatorCode, stopId: st
   return store.stopsByOp[op]?.[stopId] || store.allStopsById.get(stopId) || null;
 }
 
+/** Per-stop line under a stop name: only the boarding-to-here adult fare when known, no concession repeats. */
 export function formatFareLine(route: TransitRoute, seqIdx: number, lang: Lang): string {
   if (route.city && route.city !== 'hk') {
     if (route.intervalMin) {
@@ -420,34 +428,49 @@ export function formatFareLine(route: TransitRoute, seqIdx: number, lang: Lang):
       ? '點擊查看實時到站'
       : 'Tap for live arrivals';
   }
-  if (route.operator === 'DB' || route.operator === 'PI' || route.operator === 'XB') {
-    const f = route.fare ?? route.adultFare;
-    if (f != null) {
-      return lang === 'tc' ? `單程車費: $${f.toFixed(1)}` : `Bus fare: $${f.toFixed(1)}`;
-    }
-    return lang === 'tc' ? '班次時間表' : 'Scheduled timetable';
+  const f = route.fares && route.fares[seqIdx] != null ? route.fares[seqIdx] : null;
+  if (f != null && Number.isFinite(f) && route.operator !== 'MTR' && route.operator !== 'LRT') {
+    return lang === 'tc' ? `至此車費 $${f.toFixed(1)}` : `Fare to here $${f.toFixed(1)}`;
   }
-  if (route.operator === 'GMB') {
-    const f = route.fare;
-    if (f != null) {
-      return lang === 'tc' ? `全程車費: $${f.toFixed(1)} · $2優惠適用` : `Route fare: $${f.toFixed(1)} · Concessionary: $2.0`;
-    }
-    return lang === 'tc' ? '專線小巴車費 · $2優惠適用' : 'GMB route fare · Concessionary: $2.0';
+  return lang === 'tc' ? '點擊查看實時到站' : 'Tap for live arrivals';
+}
+
+export interface FareSummary {
+  adult: string;
+  concession: string;
+  /** Optional pointer to an official fare table when no single fare exists. */
+  noteUrl?: string;
+  noteText?: string;
+}
+
+const ELDERLY_SCHEME_OPS = new Set(['KMB', 'LWB', 'CTB', 'NLB', 'GMB', 'RMB', 'MTRB']);
+
+/** Fare shown once above the stop list. Never invents a concession value. */
+export function getFareSummary(route: TransitRoute, lang: Lang): FareSummary | null {
+  if (route.city && route.city !== 'hk') return null;
+  const tc = lang === 'tc';
+  const unknownAdult = tc ? '視乎行程' : 'Varies by trip';
+  const unknownConc = tc ? '請向營辦商查詢' : 'Ask operator';
+  if (route.operator === 'MTR' || route.operator === 'LRT') {
+    const isMtr = route.operator === 'MTR';
+    return {
+      adult: unknownAdult,
+      concession: tc ? '視乎行程及八達通類別' : 'Varies by trip and Octopus type',
+      noteUrl: 'https://www.mtr.com.hk/en/customer/jp/index.php',
+      noteText: tc
+        ? (isMtr ? '車費按起訖站計算，請於港鐵行程及車費搜尋查看' : '車費按區間計算，請於港鐵行程及車費搜尋查看')
+        : (isMtr ? 'Fare depends on the two stations; check it in the MTR journey and fare planner' : 'Fare depends on zones; check it in the MTR journey and fare planner'),
+    };
   }
   if (route.operator === 'TRAM') {
-    return lang === 'tc' ? '成人車費: $3.3 · 長者/小童: $1.5' : 'Fare: $3.3 · Concessionary: $1.5';
+    return { adult: '$3.3', concession: tc ? '$1.5 (長者/小童)' : '$1.5 (senior/child)' };
   }
-  if (route.operator === 'FERRY') {
-    const f = route.adultFare;
-    return f != null
-      ? (lang === 'tc' ? `成人單程: $${f.toFixed(1)} · 優惠: $2.0` : `Fare: $${f.toFixed(1)} · Concessionary: $2.0`)
-      : (lang === 'tc' ? '詳見時間表及收費表' : 'See ferry fare table');
-  }
-  const f = route.fares && route.fares[seqIdx] != null ? route.fares[seqIdx] : route.fare;
-  if (f != null && Number.isFinite(f)) {
-    return lang === 'tc'
-      ? `車費: $${f.toFixed(1)} · 優惠: $2.0`
-      : `Fare: $${f.toFixed(1)} · Concessionary: $2.0`;
-  }
-  return lang === 'tc' ? '長者/合資格優惠: $2.0' : 'Concessionary: $2.0';
+  const base = route.fare ?? route.adultFare ?? (route.fares && route.fares.length ? route.fares[route.fares.length - 1] : null);
+  const adult = base != null && Number.isFinite(base) ? `$${base.toFixed(1)}` : unknownAdult;
+  const concession = ELDERLY_SCHEME_OPS.has(route.operator)
+    ? tc
+      ? '$2.0 (長者/合資格殘疾人士，2元乘車優惠)'
+      : '$2.0 (Elderly / PwD, $2 Scheme)'
+    : unknownConc;
+  return { adult, concession };
 }
