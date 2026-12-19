@@ -100,6 +100,7 @@ interface RouteRowProps {
   origText: string;
   toWord: string;
   isLast?: boolean;
+  subLabel?: string;
   onClick: () => void;
 }
 
@@ -111,6 +112,7 @@ const RouteRow: React.FC<RouteRowProps> = ({
   origText,
   toWord,
   isLast = false,
+  subLabel,
   onClick,
 }) => (
   <button
@@ -195,6 +197,15 @@ const RouteRow: React.FC<RouteRowProps> = ({
       >
         {origText}
       </div>
+      {subLabel && (
+        <div
+          data-route-variant="true"
+          className="gq-mono"
+          style={{ fontSize: 11.5, color: 'var(--gq-secondary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+        >
+          {subLabel}
+        </div>
+      )}
     </div>
 
     <span style={{ color: 'var(--gq-secondary)', display: 'inline-flex', flexShrink: 0 }}>
@@ -486,6 +497,33 @@ export const TransitSearch: React.FC<TransitSearchProps> = (props) => {
     [favourites]
   );
 
+  // Rows that would look identical (same operator, number, origin and destination) get a variant label.
+  const variantLabels = useMemo(() => {
+    const groups = new Map<string, TransitRoute[]>();
+    for (const r of store.routes) {
+      const k = `${r.operator}|${r.route}|${r.orig_en}|${r.dest_en}`;
+      const g = groups.get(k);
+      if (g) g.push(r);
+      else groups.set(k, [r]);
+    }
+    const out = new Map<string, string>();
+    for (const g of groups.values()) {
+      if (g.length < 2) continue;
+      g.forEach((r, i) => {
+        const first = r.stops?.[0] ? store.stopsByOp[r.operator]?.[r.stops[0]] : undefined;
+        const st = r.serviceType || String(i + 1);
+        const stopTxt = first ? pickText(first.name_en, first.name_tc, lang) : '';
+        out.set(
+          r.id,
+          lang === 'tc'
+            ? `班次類型 ${st}${stopTxt ? ` · 首站 ${stopTxt}` : ''}`
+            : `Service type ${st}${stopTxt ? ` · starts at ${stopTxt}` : ''}`
+        );
+      });
+    }
+    return out;
+  }, [store.routes, store.stopsByOp, lang]);
+
   const renderOperatorLabel = (r: TransitRoute): string => {
     if (r.operator === 'FERRY' && r.ferryOperator) {
       return lang === 'en' ? sanitizeEnDisplay(r.ferryOperator, 'Ferry') : r.ferryOperator;
@@ -652,6 +690,26 @@ export const TransitSearch: React.FC<TransitSearchProps> = (props) => {
               </button>
             </div>
           </div>
+
+          {(cityLoading || cityError) && (
+            <div
+              data-saved-status={cityLoading ? 'loading' : 'error'}
+              role="status"
+              style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: 13.5, color: cityError && !cityLoading ? 'var(--gq-ink)' : 'var(--gq-secondary)' }}
+            >
+              <span>{cityLoading ? c.loadingCityData : cityError}</span>
+              {!cityLoading && cityError && (
+                <button
+                  type="button"
+                  onClick={onRetryCityLoad}
+                  className="gq-chip gq-chip--outlined"
+                  style={{ height: 44, padding: '0 14px', fontSize: 13 }}
+                >
+                  {c.cityDataRetry}
+                </button>
+              )}
+            </div>
+          )}
 
           <GraphiteModule
             title={c.pinnedStopsTitle}
@@ -1275,7 +1333,21 @@ export const TransitSearch: React.FC<TransitSearchProps> = (props) => {
                 <AsteriskIcon size={18} />
                 <p style={{ margin: 0, fontSize: 19, fontWeight: 300, lineHeight: 1.35, color: 'var(--gq-ink)' }}>
                   {c.noMatchingRoutes}
+                  {query.trim() ? ` "${query.trim()}"` : ''}
                 </p>
+                {(query.trim() || modeTab !== 'all') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onQueryChange('');
+                      onModeTabChange('all');
+                    }}
+                    className="gq-chip gq-chip--outlined"
+                    style={{ height: 44, padding: '0 14px', fontSize: 13 }}
+                  >
+                    {lang === 'tc' ? '清除搜尋及篩選' : 'Clear search and filter'}
+                  </button>
+                )}
               </div>
             ) : (
               <div className="gq-module" style={{ padding: '4px 18px' }}>
@@ -1287,6 +1359,7 @@ export const TransitSearch: React.FC<TransitSearchProps> = (props) => {
                     operatorLabel={renderOperatorLabel(r)}
                     destText={pickText(r.dest_en, r.dest_tc, lang)}
                     origText={pickText(r.orig_en, r.orig_tc, lang)}
+                    subLabel={variantLabels.get(r.id)}
                     toWord={c.toPrefix}
                     isLast={idx === visibleRoutes.length - 1}
                     onClick={() => onOpenRoute(r)}

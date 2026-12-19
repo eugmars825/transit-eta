@@ -10,6 +10,7 @@ import type {
 } from '../types/transit';
 import type { ReferenceStore } from './dataStore';
 import { sanitizeEnDisplay } from './i18n';
+import { MTR_LINES, STATION_NAME_MAP } from './mtrData';
 import { fetchExternalJson, isCapacitorNative, isStandaloneEdition } from './storage';
 
 const KMB_BASE = 'https://data.etabus.gov.hk/v1/transport/kmb';
@@ -187,33 +188,60 @@ export async function fetchGmbStopEta(routeId: number, routeSeq: number, stopSeq
   return out;
 }
 
+export class EtaUnavailableError extends Error {
+  reason_en: string;
+  reason_tc: string;
+  constructor(reason_en: string, reason_tc: string) {
+    super(reason_en);
+    this.reason_en = reason_en;
+    this.reason_tc = reason_tc;
+  }
+}
+
 export async function fetchMtrStationEta(line: string, stationCode: string, store?: ReferenceStore): Promise<EtaEntry[]> {
   const data = await fetchExternalJson<{
     status?: number;
+    message?: string;
     isdelay?: string;
     data?: Record<string, { UP?: Record<string, unknown>[]; DOWN?: Record<string, unknown>[] }>;
   }>(`${MTR_BASE}?line=${encodeURIComponent(line)}&sta=${encodeURIComponent(stationCode)}&lang=EN`, {
     useProxy: !isStandaloneEdition(),
+  }).catch(() => {
+    throw new EtaUnavailableError('MTR real-time service could not be reached', '無法連接港鐵實時服務');
   });
+  if (data && data.status === 0) {
+    throw new EtaUnavailableError(
+      data.message ? `MTR: ${data.message}` : 'MTR reports no service at this station right now',
+      '港鐵現時沒有此站班次資料'
+    );
+  }
   const key = `${line}-${stationCode}`;
   const block = data?.data?.[key];
-  if (!block) return [];
+  if (!block || ((block.UP || []).length === 0 && (block.DOWN || []).length === 0)) {
+    throw new EtaUnavailableError('No trains listed for this station right now (outside service hours or suspended)', '此站暫無列車資料 (非服務時間或暫停服務)');
+  }
   const isDelay = String(data?.isdelay || '').toUpperCase() === 'Y';
+  const lineMeta = MTR_LINES.find((l) => l.code === line);
   const out: EtaEntry[] = [];
   for (const dir of ['UP', 'DOWN'] as const) {
     for (const row of block[dir] || []) {
       const destCode = String(row.dest || '');
       const stMeta = store?.mtrStations[destCode];
+      const fb = STATION_NAME_MAP[destCode];
       const ttnt = Number(row.ttnt);
+      const dest_en = sanitizeEnDisplay(stMeta?.name_en || fb?.en || '', destCode || 'MTR');
       out.push({
         minutes: Number.isFinite(ttnt) ? Math.max(0, ttnt) : minsFromIso(String(row.time || '').replace(' ', 'T') + '+08:00'),
         etaIso: row.time ? String(row.time).replace(' ', 'T') + '+08:00' : null,
         operator: 'MTR',
-        operatorLabel: `${line} Plat ${row.plat || ''}`,
-        dest_en: sanitizeEnDisplay(stMeta?.name_en || destCode, destCode || 'MTR'),
-        dest_tc: stMeta?.name_tc || destCode,
-        kind: 'scheduled_estimate',
+        operatorLabel: lineMeta ? lineMeta.name_en : line,
+        dest_en,
+        dest_tc: stMeta?.name_tc || fb?.tc || dest_en,
+        kind: 'live_gps',
         platform: String(row.plat || ''),
+        direction: dir,
+        lineName_en: lineMeta?.name_en || line,
+        lineName_tc: lineMeta?.name_tc || line,
         isDelay,
       });
     }
@@ -761,7 +789,7 @@ export async function fetchRouteStopEta(
   route: TransitRoute,
   stopId: string,
   seqIndex: number
-): Promise<{ items: EtaEntry[]; corsBlocked?: boolean }> {
+): Promise<{ items: EtaEntry[]; corsBlocked?: boolean; unavailable?: { en: string; tc: string } }> {
   if (route.operator === 'RMB') {
     return { items: [] };
   }
@@ -803,8 +831,18 @@ export async function fetchRouteStopEta(
     const gmbItems = await fetchGmbStopEta(route.routeId, route.routeSeq, seqIndex + 1).catch(() => []);
     allItems.push(...gmbItems);
   } else if (route.operator === 'MTR') {
-    const mtrItems = await fetchMtrStationEta(route.route, stopId, store).catch(() => []);
-    allItems.push(...mtrItems);
+    try {
+      allItems.push(...(await fetchMtrStationEta(route.route, stopId, store)));
+    } catch (e) {
+      const ex = e instanceof EtaUnavailableError ? e : null;
+      return {
+        items: [],
+        unavailable: {
+          en: ex?.reason_en || 'MTR real-time service is unavailable',
+          tc: ex?.reason_tc || '港鐵實時服務暫時不可用',
+        },
+      };
+    }
   } else if (route.operator === 'LRT') {
     const st = store.stopsByOp.LRT?.[stopId];
     const sid = st?.stationId || Number(stopId);
@@ -881,7 +919,7 @@ export async function fetchRouteStopEta(
         perDest.set(key, cnt + 1);
         balanced.push(item);
       }
-      if (balanced.length >= 4) break;
+      if (balanced.length >= 6) break;
     }
     return { items: balanced, corsBlocked };
   }
