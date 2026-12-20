@@ -33,6 +33,7 @@ import {
   toggleFavouriteAction,
 } from './lib/storage';
 import { installTapPulseListener } from './lib/tapPulse';
+import { ScreenBoundary } from './components/ScreenBoundary';
 import { NavShell, type NavDestination } from './components/NavShell';
 import { TransitSearch } from './components/TransitSearch';
 import { RouteDetail } from './components/RouteDetail';
@@ -65,6 +66,7 @@ export const App: React.FC = () => {
   const [appState, setAppState] = useState<AppState>(() => defaultAppState());
   const [stateReady, setStateReady] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [screenResetSeq, setScreenResetSeq] = useState(0);
   const toastTimerRef = useRef<number | null>(null);
   const reminderTimersRef = useRef<Map<string, number>>(new Map());
   const startupGpsRanRef = useRef(false);
@@ -76,7 +78,7 @@ export const App: React.FC = () => {
   // Local navigation & restoration state
   const [query, setQuery] = useState('');
   const [routesScrollPos, setRoutesScrollPos] = useState(0);
-  const [pushedRoute, setPushedRoute] = useState<{ route: TransitRoute; seq: number } | null>(null);
+  const [pushedRoute, setPushedRoute] = useState<{ route: TransitRoute; seq: number; explicitSeq?: boolean } | null>(null);
   const [showWidget, setShowWidget] = useState(() =>
     typeof window !== 'undefined' && window.location.pathname.endsWith('/widget')
   );
@@ -349,8 +351,8 @@ export const App: React.FC = () => {
     }
   }, [stateReady, autoCityGps, handleDetectCityByGps]);
 
-  const handleOpenRoute = (route: TransitRoute, seq = 1) => {
-    setPushedRoute({ route, seq });
+  const handleOpenRoute = (route: TransitRoute, seq?: number) => {
+    setPushedRoute({ route, seq: seq ?? 1, explicitSeq: seq != null });
     try {
       window.history.pushState({ routeId: route.id }, '');
     } catch {
@@ -516,12 +518,22 @@ export const App: React.FC = () => {
       hideNav={Boolean(pushedRoute)}
     >
       <ToastPill message={toastMsg} onDismiss={() => setToastMsg(null)} />
+      <ScreenBoundary
+        key={`${activeNavDest}|${pushedRoute ? pushedRoute.route.id : ''}|${screenResetSeq}`}
+        lang={lang}
+        onRecover={() => {
+          if (pushedRoute) handleBackFromRoute();
+          else setScreenResetSeq((n) => n + 1);
+        }}
+      >
       {pushedRoute ? (
         <RouteDetail
           store={store}
           cityId={pushedRoute.route.city || cityId}
           route={pushedRoute.route}
           initialSeq={pushedRoute.seq}
+          autoLocateOnEnter={!pushedRoute.explicitSeq}
+          onShowToast={showToast}
           lang={lang}
           onToggleLang={handleToggleLang}
           etaDisplayMode={etaDisplayMode}
@@ -534,7 +546,7 @@ export const App: React.FC = () => {
           onToggleFavourite={handleToggleFavourite}
           onAddReminder={handleAddReminder}
           onCancelReminder={handleCancelReminder}
-          onSwitchRoute={(nextRoute, nextSeq = 1) => setPushedRoute({ route: nextRoute, seq: nextSeq })}
+          onSwitchRoute={(nextRoute, nextSeq = 1) => setPushedRoute({ route: nextRoute, seq: nextSeq, explicitSeq: true })}
           onBack={handleBackFromRoute}
         />
       ) : activeTab === 'plan' ? (
@@ -610,6 +622,7 @@ export const App: React.FC = () => {
           onStopsStateChange={setStopsState}
         />
       )}
+      </ScreenBoundary>
     </NavShell>
   );
 };

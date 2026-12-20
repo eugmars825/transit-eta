@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { buildPlanPaths, type PlanLegPath } from '../lib/planGeometry';
 import type {
   CityId,
   EffectiveTheme,
@@ -384,6 +385,54 @@ export const PlanView: React.FC<PlanViewProps> = ({
     }
   };
 
+  const planMapMarkers = useMemo(() => {
+    const m: { lat: number; lng: number; label: string; kind: 'orig' | 'dest' | 'transfer' }[] = [];
+    if (origPlace) m.push({ lat: origPlace.lat, lng: origPlace.lng, label: c.planFrom, kind: 'orig' });
+    if (destPlace) m.push({ lat: destPlace.lat, lng: destPlace.lng, label: c.planTo, kind: 'dest' });
+    return m;
+  }, [origPlace, destPlace, c.planFrom, c.planTo]);
+
+  const topPlanPolyline = useMemo<[number, number][]>(() => {
+    const top = plans[0];
+    if (!top) return [];
+    const pts: [number, number][] = [];
+    for (const l of top.legs) {
+      pts.push([l.fromLat, l.fromLng], [l.toLat, l.toLng]);
+    }
+    return pts;
+  }, [plans]);
+
+  // Real per-leg geometry (shape slices) for the opened itinerary and the top result preview.
+  const [timelinePaths, setTimelinePaths] = useState<PlanLegPath[]>([]);
+  const [topPaths, setTopPaths] = useState<PlanLegPath[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    if (!selectedPlan) {
+      setTimelinePaths([]);
+      return;
+    }
+    buildPlanPaths(store, selectedPlan.legs)
+      .then((p) => !cancelled && setTimelinePaths(p))
+      .catch(() => !cancelled && setTimelinePaths([]));
+    return () => {
+      cancelled = true;
+    };
+  }, [store, selectedPlan]);
+  useEffect(() => {
+    let cancelled = false;
+    const top = plans[0];
+    if (!top) {
+      setTopPaths([]);
+      return;
+    }
+    buildPlanPaths(store, top.legs)
+      .then((p) => !cancelled && setTopPaths(p))
+      .catch(() => !cancelled && setTopPaths([]));
+    return () => {
+      cancelled = true;
+    };
+  }, [store, plans]);
+
   // Timeline detail view when an itinerary is pushed
   if (selectedPlan) {
     const mapMarkers = [
@@ -461,7 +510,8 @@ export const PlanView: React.FC<PlanViewProps> = ({
               surface="plan"
               theme={effectiveTheme}
               lang={lang}
-              polyline={linePts}
+              polyline={timelinePaths.length ? [] : linePts}
+              planPaths={timelinePaths}
               planMarkers={mapMarkers}
               fitKey={`plan:${cityId}:${selectedPlan.id}`}
             />
@@ -532,23 +582,6 @@ export const PlanView: React.FC<PlanViewProps> = ({
     selectedModes.size === ALL_MODES.length
       ? `${c.transitModes} (${ALL_MODES.length})`
       : `${c.transitModes} (${selectedModes.size})`;
-
-  const planMapMarkers = useMemo(() => {
-    const m: { lat: number; lng: number; label: string; kind: 'orig' | 'dest' | 'transfer' }[] = [];
-    if (origPlace) m.push({ lat: origPlace.lat, lng: origPlace.lng, label: c.planFrom, kind: 'orig' });
-    if (destPlace) m.push({ lat: destPlace.lat, lng: destPlace.lng, label: c.planTo, kind: 'dest' });
-    return m;
-  }, [origPlace, destPlace, c.planFrom, c.planTo]);
-
-  const topPlanPolyline = useMemo<[number, number][]>(() => {
-    const top = plans[0];
-    if (!top) return [];
-    const pts: [number, number][] = [];
-    for (const l of top.legs) {
-      pts.push([l.fromLat, l.fromLng], [l.toLat, l.toLng]);
-    }
-    return pts;
-  }, [plans]);
 
   return (
     <div
@@ -1062,7 +1095,8 @@ export const PlanView: React.FC<PlanViewProps> = ({
           surface="plan"
           theme={effectiveTheme}
           lang={lang}
-          polyline={topPlanPolyline}
+          polyline={topPaths.length ? [] : topPlanPolyline}
+          planPaths={topPaths}
           planMarkers={planMapMarkers}
           fitKey={plans[0] ? `preview:${cityId}:${plans[0].id}` : `city:${cityId}`}
           touchActionPanY={true}

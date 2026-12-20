@@ -1,4 +1,4 @@
-const CACHE_NAME = 'transit-eta-hk-v10';
+const CACHE_NAME = 'transit-eta-hk-v11';
 
 const PRECACHE_STATIC = [
   './',

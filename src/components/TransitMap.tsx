@@ -42,6 +42,8 @@ export interface TransitMapProps {
   onSearchThisArea?: (center: { lat: number; lng: number }) => void;
   // Plan mode props
   planMarkers?: { lat: number; lng: number; label: string; kind: 'orig' | 'dest' | 'transfer' }[];
+  /** Per-leg journey geometry (coloured by line; walk legs dashed). */
+  planPaths?: { points: [number, number][]; color?: string; mode: string }[];
   onPickMapPoint?: (lat: number, lng: number) => void;
   touchActionPanY?: boolean;
   className?: string;
@@ -149,6 +151,7 @@ export const TransitMap: React.FC<TransitMapProps> = ({
   lang,
   polyline = [],
   extraPolylines = [],
+  planPaths = [],
   routeColor,
   provenance,
   routeStops = [],
@@ -230,8 +233,9 @@ export const TransitMap: React.FC<TransitMapProps> = ({
     }
     for (const s of routeStops) pts.push([s.lat, s.lng]);
     for (const pm of planMarkers) pts.push([pm.lat, pm.lng]);
+    for (const pp of planPaths) for (const p of pp.points) pts.push(p);
     return pts;
-  }, [polyline, extraPolylines, routeStops, planMarkers]);
+  }, [polyline, extraPolylines, routeStops, planMarkers, planPaths]);
 
   const layout: MarkerLayoutResult = useMemo(() => {
     void viewportTick;
@@ -474,6 +478,28 @@ export const TransitMap: React.FC<TransitMapProps> = ({
             <Polyline positions={polyline} pathOptions={{ color: routeStyle.casing, weight: 7.5, opacity: 0.92 }} />
             <Polyline positions={polyline} pathOptions={{ color: routeStyle.stroke, weight: 4.2, opacity: 0.96 }} />
           </>
+        )}
+
+        {/* Plan journey legs: each leg follows its real line geometry */}
+        {planPaths.map((pp, i) =>
+          pp.points.length >= 2 ? (
+            <React.Fragment key={`pp-${i}`}>
+              {pp.mode === 'walk' ? (
+                <Polyline
+                  positions={pp.points}
+                  pathOptions={{ color: routeStyle.stroke, weight: 3, opacity: 0.85, dashArray: '2 7', lineCap: 'round' }}
+                />
+              ) : (
+                <>
+                  <Polyline positions={pp.points} pathOptions={{ color: routeStyle.casing, weight: 7.5, opacity: 0.92 }} />
+                  <Polyline
+                    positions={pp.points}
+                    pathOptions={{ color: pp.color || routeStyle.stroke, weight: 4.2, opacity: 0.96 }}
+                  />
+                </>
+              )}
+            </React.Fragment>
+          ) : null
         )}
 
         {/* User GPS accuracy ring & dot */}

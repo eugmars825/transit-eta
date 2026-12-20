@@ -17,7 +17,7 @@ import type {
 import { CITY_BY_ID, getCityName, getModeLabel } from '../lib/cities';
 import { searchCityRoutesLive } from '../lib/cityStore';
 import type { ReferenceStore } from '../lib/dataStore';
-import { compareRoutes, filterRoutes } from '../lib/dataStore';
+import { compareRoutes, filterRoutes, findNearbyRoutes, havMeters } from '../lib/dataStore';
 import { COPY, OPERATOR_LABELS, pickText, sanitizeEnDisplay } from '../lib/i18n';
 import {
   ArrowUpRightIcon,
@@ -25,6 +25,7 @@ import {
   BellIcon,
   CheckIcon,
   CloseIcon,
+  GpsIcon,
   KeypadIcon,
   PinIcon,
   SearchIcon,
@@ -90,7 +91,7 @@ interface TransitSearchProps {
   onStopsStateChange: (next: TransitSearchProps['stopsState']) => void;
 }
 
-const MODE_TABS: SearchModeTab[] = ['recent', 'all', 'bus', 'minibus', 'mtr', 'lrt', 'tram', 'ferry'];
+const MODE_TABS: SearchModeTab[] = ['nearby', 'recent', 'all', 'bus', 'minibus', 'mtr', 'lrt', 'tram', 'ferry'];
 
 interface RouteRowProps {
   routeId: string;
@@ -98,6 +99,7 @@ interface RouteRowProps {
   operatorLabel: string;
   destText: string;
   origText: string;
+  metaText?: string;
   toWord: string;
   isLast?: boolean;
   subLabel?: string;
@@ -110,6 +112,7 @@ const RouteRow: React.FC<RouteRowProps> = ({
   operatorLabel,
   destText,
   origText,
+  metaText,
   toWord,
   isLast = false,
   subLabel,
@@ -206,6 +209,22 @@ const RouteRow: React.FC<RouteRowProps> = ({
           {subLabel}
         </div>
       )}
+      {metaText && (
+        <div
+          className="gq-mono"
+          style={{
+            fontSize: 11.5,
+            fontWeight: 400,
+            color: 'var(--gq-secondary)',
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            lineHeight: 1.25,
+          }}
+        >
+          {metaText}
+        </div>
+      )}
     </div>
 
     <span style={{ color: 'var(--gq-secondary)', display: 'inline-flex', flexShrink: 0 }}>
@@ -299,6 +318,7 @@ export const TransitSearch: React.FC<TransitSearchProps> = (props) => {
         : cityNonHkMinibus;
 
     return {
+      nearby: store.routes.length,
       recent: recentCount,
       all: store.routes.length + customRed.length,
       bus: busCount,
@@ -364,6 +384,58 @@ export const TransitSearch: React.FC<TransitSearchProps> = (props) => {
   const [renderCap, setRenderCap] = useState(140);
   const [keypadOpen, setKeypadOpen] = useState(true);
   const [liveCityMatches, setLiveCityMatches] = useState<TransitRoute[]>([]);
+  const [nearbyGps, setNearbyGps] = useState<{
+    lat: number;
+    lng: number;
+    status: 'idle' | 'locating' | 'granted' | 'denied';
+  }>({ lat: 0, lng: 0, status: 'idle' });
+
+  const requestNearbyGps = (silent = false) => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setNearbyGps((g) => ({ ...g, status: 'denied' }));
+      return;
+    }
+    setNearbyGps((g) => ({ ...g, status: 'locating' }));
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setNearbyGps({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          status: 'granted',
+        });
+      },
+      () => {
+        setNearbyGps((g) => ({ ...g, status: 'denied' }));
+      },
+      { enableHighAccuracy: !silent, timeout: silent ? 5000 : 8000, maximumAge: silent ? 60000 : 15000 }
+    );
+  };
+
+  useEffect(() => {
+    if (subView === 'routes' && modeTab === 'nearby' && nearbyGps.status === 'idle') {
+      requestNearbyGps(true);
+    }
+  }, [subView, modeTab, nearbyGps.status]);
+
+  const nearbyOrigin = useMemo(() => {
+    if (nearbyGps.status === 'granted') {
+      const dist = havMeters(nearbyGps.lat, nearbyGps.lng, cityCfg.center.lat, cityCfg.center.lng);
+      if (dist <= cityCfg.radiusKm * 1000) {
+        return { lat: nearbyGps.lat, lng: nearbyGps.lng, usingGps: true };
+      }
+    }
+    return { lat: cityCfg.center.lat, lng: cityCfg.center.lng, usingGps: false };
+  }, [nearbyGps, cityCfg]);
+
+  const nearbyResult = useMemo(() => {
+    if (modeTab !== 'nearby') {
+      return { entries: [], validNextLetters: [] as string[] };
+    }
+    return findNearbyRoutes(store, nearbyOrigin.lat, nearbyOrigin.lng, {
+      query,
+      limit: Math.max(120, renderCap),
+    });
+  }, [modeTab, store, nearbyOrigin.lat, nearbyOrigin.lng, query, renderCap]);
 
   // Custom RMB add form state
   const [showAddRmb, setShowAddRmb] = useState(false);
@@ -483,6 +555,9 @@ export const TransitSearch: React.FC<TransitSearchProps> = (props) => {
   }, [filteredRoutes, modeTab, query, renderCap, store.routes, liveCityMatches, cityId]);
 
   const totalMatchCount = useMemo(() => {
+    if (modeTab === 'nearby') {
+      return nearbyResult.entries.length;
+    }
     if (cityId === 'hk' && modeTab === 'tram') {
       return filteredRoutes.length + tramStopEntries.length;
     }
@@ -490,7 +565,7 @@ export const TransitSearch: React.FC<TransitSearchProps> = (props) => {
       return Math.max(filteredRoutes.length, visibleRoutes.length);
     }
     return filteredRoutes.length;
-  }, [cityId, modeTab, filteredRoutes.length, tramStopEntries.length, liveCityMatches.length, visibleRoutes.length]);
+  }, [cityId, modeTab, nearbyResult.entries.length, filteredRoutes.length, tramStopEntries.length, liveCityMatches.length, visibleRoutes.length]);
 
   const pinnedStops = useMemo(
     () => favourites.filter((f) => f.kind === 'stop' && f.pinned),
@@ -1091,15 +1166,15 @@ export const TransitSearch: React.FC<TransitSearchProps> = (props) => {
               </div>
             </div>
 
-            {/* Outlined 6px search field */}
+            {/* Outlined search field */}
             <div
               className="gq-field"
               style={{
-                height: 46,
-                padding: '0 10px 0 12px',
+                minHeight: 46,
+                padding: '4px 4px 4px 12px',
                 display: 'flex',
                 alignItems: 'center',
-                gap: 8,
+                gap: 6,
               }}
             >
               <span style={{ color: 'var(--gq-secondary)', display: 'inline-flex', flexShrink: 0 }}>
@@ -1142,8 +1217,13 @@ export const TransitSearch: React.FC<TransitSearchProps> = (props) => {
                     border: 'none',
                     background: 'transparent',
                     color: 'var(--gq-secondary)',
-                    padding: 4,
+                    width: 28,
+                    height: 28,
+                    padding: 0,
                     display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0,
                   }}
                 >
                   <CloseIcon size={14} />
@@ -1158,12 +1238,14 @@ export const TransitSearch: React.FC<TransitSearchProps> = (props) => {
                   onClick={() => setKeypadOpen((v) => !v)}
                   className="gq-chip gq-chip--outlined"
                   style={{
-                    height: 28,
-                    padding: '0 8px',
-                    fontSize: 11.5,
+                    height: 36,
+                    padding: '0 10px',
+                    fontSize: 12,
                     borderRadius: 'var(--gq-radius)',
                     color: 'var(--gq-ink)',
-                    gap: 4,
+                    gap: 5,
+                    flexShrink: 0,
+                    justifyContent: 'center',
                   }}
                 >
                   <KeypadIcon size={12} />
@@ -1281,6 +1363,47 @@ export const TransitSearch: React.FC<TransitSearchProps> = (props) => {
               padding: '2px 20px var(--scroll-end-gap) 20px',
             }}
           >
+            {modeTab === 'nearby' && !cityLoading && (
+              <div
+                data-nearby-gps-bar="true"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  padding: '2px 2px 8px',
+                  fontSize: 12,
+                  color: 'var(--gq-secondary)',
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  <span className={nearbyOrigin.usingGps ? 'gq-dot-live' : 'gq-dot-sched'} aria-hidden="true" />
+                  <span>
+                    {nearbyOrigin.usingGps
+                      ? c.nearbyUsingGps
+                      : c.nearbyUsingCenter(getCityName(cityId, lang))}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  data-nearby-gps-btn="true"
+                  onClick={() => requestNearbyGps(false)}
+                  className="gq-chip gq-chip--outlined"
+                  style={{
+                    height: 28,
+                    padding: '0 9px',
+                    fontSize: 11.5,
+                    color: 'var(--gq-ink)',
+                    borderColor: nearbyOrigin.usingGps ? 'var(--gq-teal)' : 'var(--gq-outline)',
+                    gap: 4,
+                    flexShrink: 0,
+                  }}
+                >
+                  <GpsIcon size={12} />
+                  <span>{nearbyGps.status === 'locating' ? c.gpsLocating : c.nearbyUpdateGps}</span>
+                </button>
+              </div>
+            )}
             {!cityLoading && totalMatchCount > 0 && (
               <div
                 data-route-count={totalMatchCount}
@@ -1296,9 +1419,11 @@ export const TransitSearch: React.FC<TransitSearchProps> = (props) => {
                 <span>
                   {lang === 'tc'
                     ? `${totalMatchCount.toLocaleString()} 條路線`
+                    : totalMatchCount === 1
+                    ? '1 route'
                     : `${totalMatchCount.toLocaleString()} routes`}
                 </span>
-                {visibleRoutes.length < totalMatchCount && (
+                {modeTab !== 'nearby' && visibleRoutes.length < totalMatchCount && (
                   <span>
                     {lang === 'tc' ? `顯示前 ${visibleRoutes.length}` : `Showing ${visibleRoutes.length}`}
                   </span>
@@ -1326,6 +1451,44 @@ export const TransitSearch: React.FC<TransitSearchProps> = (props) => {
                 >
                   {c.cityDataRetry}
                 </button>
+              </div>
+            ) : modeTab === 'nearby' && nearbyResult.entries.length > 0 ? (
+              <div className="gq-module" style={{ padding: '4px 18px' }}>
+                {nearbyResult.entries.map((entry, idx) => {
+                  const r = entry.route;
+                  const distStr =
+                    entry.distanceM != null
+                      ? entry.distanceM >= 1000
+                        ? `${(entry.distanceM / 1000).toFixed(1)} km`
+                        : lang === 'tc'
+                        ? `${entry.distanceM}米`
+                        : `${entry.distanceM}m`
+                      : '';
+                  const stopName = entry.stop ? pickText(entry.stop.name_en, entry.stop.name_tc, lang) : '';
+                  const metaText = [distStr, stopName].filter(Boolean).join(' · ');
+                  return (
+                    <RouteRow
+                      key={r.id}
+                      routeId={r.id}
+                      routeNo={r.route}
+                      operatorLabel={renderOperatorLabel(r)}
+                      destText={pickText(r.dest_en, r.dest_tc, lang)}
+                      origText={pickText(r.orig_en, r.orig_tc, lang)}
+                      metaText={metaText || undefined}
+                      subLabel={variantLabels.get(r.id)}
+                      toWord={c.toPrefix}
+                      isLast={idx === nearbyResult.entries.length - 1}
+                      onClick={() => onOpenRoute(r, entry.seq)}
+                    />
+                  );
+                })}
+              </div>
+            ) : modeTab === 'nearby' && nearbyResult.entries.length === 0 ? (
+              <div style={{ padding: '28px 6px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <AsteriskIcon size={18} />
+                <p style={{ margin: 0, fontSize: 19, fontWeight: 300, lineHeight: 1.35, color: 'var(--gq-ink)' }}>
+                  {c.noMatchingRoutes}
+                </p>
               </div>
             ) : modeTab === 'recent' && visibleRoutes.length === 0 ? (
               <div style={{ padding: '28px 6px', display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -1418,7 +1581,7 @@ export const TransitSearch: React.FC<TransitSearchProps> = (props) => {
           {showKeypad && (
             <TransitKeypad
               query={query}
-              validLetters={validNextLetters}
+              validLetters={modeTab === 'nearby' ? nearbyResult.validNextLetters : validNextLetters}
               lang={lang}
               onKey={(ch) => onQueryChange(query + ch)}
               onBackspace={() => onQueryChange(query.slice(0, -1))}

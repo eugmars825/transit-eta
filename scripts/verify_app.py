@@ -199,6 +199,8 @@ def main():
 
             # Verify natural pointer-origin radial press feedback + vibrate on touch
             summary["checks"]["recent_hidden_when_empty_hk"] = page.locator('[data-mode-tab="recent"]').count() == 0
+            initial_tabs = [el.get_attribute("data-mode-tab") for el in page.locator('[data-mode-tab]').all()]
+            summary["checks"]["nearby_tab_first_hk"] = len(initial_tabs) > 0 and initial_tabs[0] == "nearby"
             ripple_info = page.evaluate("""() => {
               const btn = document.querySelector('[data-mode-tab="bus"]');
               const r = btn.getBoundingClientRect();
@@ -221,7 +223,7 @@ def main():
             summary["checks"]["initial_theme_dark"] = page.get_attribute("html", "data-theme") == "dark"
             en_sweep = {"home": check_no_cjk(page)}
             mode_counts = {}
-            for mt in ["bus", "minibus", "mtr", "lrt", "tram", "ferry"]:
+            for mt in ["nearby", "bus", "minibus", "mtr", "lrt", "tram", "ferry"]:
                 page.click(f'[data-mode-tab="{mt}"]')
                 page.wait_for_timeout(120)
                 en_sweep[f"tab_{mt}"] = check_no_cjk(page)
@@ -424,34 +426,131 @@ def main():
             summary["checks"]["keypad_390"] = kp_metrics
             pp.screenshot(path=str(FRAMES / "12-transit-keypad-390.png"))
 
-            # Verify horizontal chip arrows on Mode & Bus strips at 390x844 (with ZERO visible scrollbar track bar)
+            # Verify horizontal chip swipe sliders on Mode & Bus strips at 390x844 (ZERO arrows, ZERO scrollbar track bar)
             mode_slider = pp.locator('[data-chip-slider="true"]').first
             mode_track_count = mode_slider.locator('[data-chip-slider-track="true"]').count()
+            mode_arrow_count = mode_slider.locator('[data-slider-prev="true"], [data-slider-next="true"]').count()
             mode_before_left = pp.evaluate("() => document.querySelector('[data-mode-tabs=\"true\"]').scrollLeft")
-            mode_next_btn = mode_slider.locator('[data-slider-next="true"]')
-            if mode_next_btn.count() > 0:
-                mode_next_btn.click()
-                pp.wait_for_timeout(260)
+            pp.evaluate("() => document.querySelector('[data-mode-tabs=\"true\"]').scrollBy({ left: 160, behavior: 'instant' })")
+            pp.wait_for_timeout(120)
             mode_after_left = pp.evaluate("() => document.querySelector('[data-mode-tabs=\"true\"]').scrollLeft")
 
             pp.click('[data-mode-tab="bus"]')
             pp.wait_for_timeout(140)
             bus_slider = pp.locator('[data-chip-slider="true"]').nth(1)
             bus_track_count = bus_slider.locator('[data-chip-slider-track="true"]').count()
+            bus_arrow_count = bus_slider.locator('[data-slider-prev="true"], [data-slider-next="true"]').count()
             bus_before_left = pp.evaluate("() => document.querySelector('[data-bus-filters=\"true\"]').scrollLeft")
-            bus_next_btn = bus_slider.locator('[data-slider-next="true"]')
-            if bus_next_btn.count() > 0:
-                bus_next_btn.click()
-                pp.wait_for_timeout(260)
+            pp.evaluate("() => document.querySelector('[data-bus-filters=\"true\"]').scrollBy({ left: 160, behavior: 'instant' })")
+            pp.wait_for_timeout(120)
             bus_after_left = pp.evaluate("() => document.querySelector('[data-bus-filters=\"true\"]').scrollLeft")
             pp.click('[data-mode-tab="all"]')
             pp.wait_for_timeout(120)
             summary["checks"]["chip_slider_390"] = {
                 "modeNoTrack": mode_track_count == 0,
+                "modeNoArrows": mode_arrow_count == 0,
                 "modeScrolled": mode_after_left > mode_before_left,
                 "busNoTrack": bus_track_count == 0,
+                "busNoArrows": bus_arrow_count == 0,
                 "busScrolled": bus_after_left > bus_before_left,
             }
+
+            # Verify Hide pad right gap & T9 keypad borders with query='12' (shows A, B, M, S keys) at 390x844
+            pp.fill('[data-route-search-input="true"]', '12')
+            pp.wait_for_timeout(180)
+            layout_12 = pp.evaluate("""() => {
+              const kp = document.querySelector('[data-transit-keypad="true"]');
+              const kpRect = kp.getBoundingClientRect();
+              const btns = Array.from(kp.querySelectorAll('[data-keypad-key], [data-keypad-letter], [data-keypad-action]'));
+              let maxRight = 0, minLeft = 9999, maxBottom = 0;
+              for (const b of btns) {
+                const r = b.getBoundingClientRect();
+                if (r.right > maxRight) maxRight = r.right;
+                if (r.left < minLeft) minLeft = r.left;
+                if (r.bottom > maxBottom) maxBottom = r.bottom;
+              }
+              const toggle = document.querySelector('[data-keypad-toggle="true"]');
+              const field = toggle ? toggle.closest('.gq-field') : null;
+              const tr = toggle ? toggle.getBoundingClientRect() : null;
+              const fr = field ? field.getBoundingClientRect() : null;
+              return {
+                btnCount: btns.length,
+                minLeft: Math.round(minLeft),
+                maxRight: Math.round(maxRight),
+                innerWidth: window.innerWidth,
+                maxBottom: Math.round(maxBottom),
+                keypadBottom: Math.round(kpRect.bottom),
+                docOverflowX: document.documentElement.scrollWidth > window.innerWidth,
+                hidePadRightGap: (fr && tr) ? Math.round(fr.right - tr.right) : 99,
+                hidePadTopGap: (fr && tr) ? Math.round(tr.top - fr.top) : 99,
+              };
+            }""")
+            summary["checks"]["keypad_borders_390"] = layout_12
+            pp.screenshot(path=str(FRAMES / "13-query12-keypad-390.png"))
+            pp.fill('[data-route-search-input="true"]', '')
+            pp.wait_for_timeout(120)
+
+            # Verify RouteDetail auto-GPS nearest stop + floating bottom-right GPS button + square centered refresh icon
+            ctx_gps = browser.new_context(
+                viewport={"width": 390, "height": 844},
+                color_scheme="dark",
+                geolocation={"latitude": 22.3177, "longitude": 114.1604},
+                permissions=["geolocation"],
+            )
+            gp = ctx_gps.new_page()
+            gp.on("pageerror", lambda err: console_errors.append(f"gps pageerror: {err}"))
+            gp.goto(BASE_URL + "gps_test", wait_until="networkidle")
+            gp.wait_for_selector('[data-route-search-input="true"]')
+            gp.fill('[data-route-search-input="true"]', '12')
+            gp.wait_for_timeout(180)
+            gp.locator('[data-route-id="KMB|12|O|1"]').first.click()
+            gp.wait_for_selector('[data-route-detail]')
+            gp.wait_for_timeout(900)
+            # Check Nearby + Recent ordering once a route was opened later, and GPS button/auto-selection now
+            gps_detail_info = gp.evaluate("""() => {
+              const selRow = document.querySelector('[data-stop-selected="true"]');
+              const selSeq = selRow ? parseInt(selRow.getAttribute('data-stop-row') || '1', 10) : 1;
+              const mapPane = document.querySelector('[data-detail-map-pane="true"]');
+              const gpsBtn = mapPane ? mapPane.querySelector('[data-gps-btn="true"]') : null;
+              const mapRect = mapPane ? mapPane.getBoundingClientRect() : null;
+              const gpsRect = gpsBtn ? gpsBtn.getBoundingClientRect() : null;
+              const refBtn = document.querySelector('[data-stop-accordion-body="true"] button[aria-label="Refresh now"]');
+              const refRect = refBtn ? refBtn.getBoundingClientRect() : null;
+              return {
+                autoSelectedSeq: selSeq,
+                gpsBtnExists: Boolean(gpsBtn),
+                gpsInsideMap: Boolean(gpsRect && mapRect && gpsRect.right <= mapRect.right && gpsRect.bottom <= mapRect.bottom - 16),
+                gpsState: gpsBtn ? gpsBtn.getAttribute('data-gps-state') : '',
+                refreshSquare: refRect ? Math.abs(refRect.width - refRect.height) <= 2 : false,
+              };
+            }""")
+            # Tap stop 1 then click GPS button to confirm manual snap back to nearest stop (>1)
+            gp.locator('[data-stop-row="1"] button').first.click()
+            gp.wait_for_timeout(200)
+            gp.locator('[data-detail-map-pane="true"] [data-gps-btn="true"]').click()
+            gp.wait_for_timeout(700)
+            snap_back_seq = gp.evaluate("""() => {
+              const r = document.querySelector('[data-stop-selected="true"]');
+              return r ? parseInt(r.getAttribute('data-stop-row') || '1', 10) : 1;
+            }""")
+            gps_detail_info["manualSnapSeq"] = snap_back_seq
+            wait_for_tiles(gp)
+            gp.screenshot(path=str(FRAMES / "14-route-detail-gps-390.png"))
+            # Go back and verify Nearby is IMMEDIATELY LEFT OF Recent
+            gp.click('[data-back-btn="true"]')
+            gp.wait_for_selector('[data-route-search-input="true"]')
+            gp.wait_for_timeout(150)
+            tabs_after_open = [el.get_attribute("data-mode-tab") for el in gp.locator('[data-mode-tab]').all()]
+            gp.click('[data-mode-tab="nearby"]')
+            gp.wait_for_timeout(250)
+            nearby_rows_cnt = gp.locator('[data-route-row]').count()
+            has_nearby_bar = gp.locator('[data-nearby-gps-bar="true"]').count() == 1
+            gp.screenshot(path=str(FRAMES / "15-nearby-recent-390.png"))
+            gps_detail_info["tabsAfterOpen"] = tabs_after_open
+            gps_detail_info["nearbyRowsCount"] = nearby_rows_cnt
+            gps_detail_info["hasNearbyBar"] = has_nearby_bar
+            summary["checks"]["route_detail_gps_and_nearby"] = gps_detail_info
+            ctx_gps.close()
 
             # 918 fit light + zoomed dark onto stops 1-2 (Wan Chai / Hennessy Rd / Queensway) at 390x844
             ensure_theme(pp, "light")
@@ -960,7 +1059,10 @@ def main():
                     sp.wait_for_timeout(180)
                     sp.locator('[data-route-row="2"]').first.click()
                     sp.wait_for_selector('[data-route-detail]')
-                    sp.wait_for_timeout(1200)
+                    try:
+                        sp.wait_for_selector('[data-provenance="official"]', timeout=6000)
+                    except Exception:
+                        pass
                     pwa_cities["sg_bus2_official_shape"] = sp.locator('[data-provenance="official"]').count() == 1
 
                     summary["checks"]["standalone_pwa_cities"] = pwa_cities
@@ -1018,7 +1120,16 @@ def main():
     assert hbs["CTB"] >= 900 and hbs["NLB"] >= 100 and hbs["MTRB"] >= 50 and hbs["DB"] >= 35 and hbs["XB"] >= 20, f"HK bus counts too low: {hbs}"
     assert summary["checks"]["hk_bus_total"] >= 2500, f"Total HK bus routes too low: {summary['checks']['hk_bus_total']}"
     cs390 = summary["checks"]["chip_slider_390"]
-    assert cs390["modeNoTrack"] and cs390["modeScrolled"] and cs390["busNoTrack"] and cs390["busScrolled"], f"Chip slider failed at 390px: {cs390}"
+    assert cs390["modeNoTrack"] and cs390["modeNoArrows"] and cs390["modeScrolled"] and cs390["busNoTrack"] and cs390["busNoArrows"] and cs390["busScrolled"], f"Chip slider failed at 390px: {cs390}"
+    assert summary["checks"]["nearby_tab_first_hk"] is True, "Nearby tab not first on HK home"
+    kb390 = summary["checks"]["keypad_borders_390"]
+    assert kb390["minLeft"] >= 8 and kb390["maxRight"] <= kb390["innerWidth"] - 8 and not kb390["docOverflowX"], f"Keypad right/left overflow: {kb390}"
+    assert kb390["maxBottom"] <= kb390["keypadBottom"] - 6, f"Keypad bottom overflow: {kb390}"
+    assert kb390["hidePadRightGap"] <= 7 and abs(kb390["hidePadRightGap"] - kb390["hidePadTopGap"]) <= 2, f"Hide pad right gap unbalanced: {kb390}"
+    rgps = summary["checks"]["route_detail_gps_and_nearby"]
+    assert rgps["gpsBtnExists"] and rgps["gpsInsideMap"] and rgps["autoSelectedSeq"] > 1 and rgps["manualSnapSeq"] > 1, f"RouteDetail GPS failed: {rgps}"
+    assert rgps["refreshSquare"] is True, f"Refresh button not square: {rgps}"
+    assert rgps["tabsAfterOpen"][:2] == ["nearby", "recent"] and rgps["nearbyRowsCount"] >= 5 and rgps["hasNearbyBar"], f"Nearby+Recent ordering/data failed: {rgps}"
     assert summary["checks"].get("64K_I_official_badge") is True, "KMB 64K Inbound missing official provenance badge"
     rc = summary["checks"].get("route_colors", {})
     assert rc.get("918_I_1180_dark") == "#E2231A" and rc.get("KMB_64K_I_1180_dark") == "#E2231A", f"KMB color wrong: {rc}"

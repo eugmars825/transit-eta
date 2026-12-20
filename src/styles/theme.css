@@ -641,7 +641,7 @@ textarea {
 
 .leaflet-control-attribution {
   font-size: 10px !important;
-  background: color-mix(in srgb, var(--bg-surface) 88%, transparent) !important;
+  background: color-mix(in srgb, var(--bg-surface) 96%, transparent) !important;
   color: var(--text-muted) !important;
   border-top: 1px solid var(--border-hairline) !important;
   border-left: 1px solid var(--border-hairline) !important;
@@ -692,4 +692,36 @@ button[data-physical-stop]::after {
   height: 44px;
   transform: translate(-50%, -50%);
   border-radius: 50%;
+}
+
+/* Compact inline/header controls keep exact optical geometry; icon buttons retain 44px hit area via ::after */
+html body #root button[data-keypad-toggle="true"],
+html body #root button[data-route-refresh="true"],
+html body #root button[data-eta-mode-toggle="true"],
+html body #root button[data-clear-plan="true"],
+html body #root button[data-nearby-gps-btn="true"],
+html body #root button[data-subview-btn],
+html body #root button[data-theme-toggle="true"],
+html body #root button[data-lang-toggle="true"],
+html body #root button[data-back-btn="true"],
+html body #root button[data-reverse-btn="true"],
+html body #root button[aria-label="Clear search"],
+html body #root button[aria-label="Dismiss"],
+html body #root button[aria-label="Zoom in"],
+html body #root button[aria-label="Zoom out"],
+html body #root input[data-route-search-input="true"] {
+  min-height: 0 !important;
+  min-width: 0 !important;
+}
+html body #root button[data-route-refresh="true"] {
+  position: relative;
+}
+html body #root button[data-route-refresh="true"]::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 44px;
+  height: 44px;
+  transform: translate(-50%, -50%);
 }

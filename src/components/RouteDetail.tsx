@@ -38,6 +38,8 @@ interface RouteDetailProps {
   cityId: CityId;
   route: TransitRoute;
   initialSeq?: number;
+  autoLocateOnEnter?: boolean;
+  onShowToast?: (msg: string) => void;
   lang: Lang;
   onToggleLang: () => void;
   etaDisplayMode?: EtaDisplayMode;
@@ -90,6 +92,8 @@ export const RouteDetail: React.FC<RouteDetailProps> = ({
   cityId,
   route,
   initialSeq = 1,
+  autoLocateOnEnter = false,
+  onShowToast,
   lang,
   onToggleLang,
   etaDisplayMode = 'countdown',
@@ -116,7 +120,20 @@ export const RouteDetail: React.FC<RouteDetailProps> = ({
   const [showJourneyOverlay, setShowJourneyOverlay] = useState(false);
   const [infoStopId, setInfoStopId] = useState<string | null>(null);
   const [focusTarget, setFocusTarget] = useState<{ lat: number; lng: number; zoom?: number; seq: number } | undefined>(undefined);
+  const [userGps, setUserGps] = useState<{
+    lat: number;
+    lng: number;
+    accuracy: number;
+    status: 'idle' | 'locating' | 'granted' | 'denied';
+  }>({
+    lat: 0,
+    lng: 0,
+    accuracy: 25,
+    status: 'idle',
+  });
   const focusSeqRef = useRef(0);
+  const autoLocatedRouteRef = useRef<string | null>(null);
+  const pendingAutoGpsRef = useRef<{ lat: number; lng: number } | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const rowRefs = useRef<Record<number, HTMLDivElement | null>>({});
 
@@ -301,20 +318,121 @@ export const RouteDetail: React.FC<RouteDetailProps> = ({
     refreshNow,
   } = useNoFlickerEta(etaKey, etaFetcher, route.operator === 'LRT' ? 20000 : 30000);
 
-  const selectStopAndScroll = (seq: number, scrollList = false) => {
-    setSelectedSeq(seq);
-    setInfoStopId(null);
-    if (scrollList) {
-      const el = rowRefs.current[seq];
-      el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-    } else {
-      const st = stopsList.find((s) => s.seq === seq);
-      if (st) {
-        focusSeqRef.current += 1;
-        setFocusTarget({ lat: st.lat, lng: st.lng, zoom: 16, seq: focusSeqRef.current });
+  const selectStopAndScroll = useCallback(
+    (seq: number, scrollList = false, focusMap = !scrollList) => {
+      setSelectedSeq(seq);
+      setInfoStopId(null);
+      if (scrollList) {
+        window.setTimeout(() => {
+          const el = rowRefs.current[seq];
+          el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }, 40);
       }
+      if (focusMap) {
+        const st = stopsList.find((s) => s.seq === seq);
+        if (st) {
+          focusSeqRef.current += 1;
+          setFocusTarget({ lat: st.lat, lng: st.lng, zoom: 16, seq: focusSeqRef.current });
+        }
+      }
+    },
+    [stopsList]
+  );
+
+  const snapToNearestStop = useCallback(
+    (lat: number, lng: number, stops: MapStopMarker[], isManualTap: boolean) => {
+      if (stops.length === 0) return;
+      let best = stops[0];
+      let bestDist = Infinity;
+      for (const st of stops) {
+        const d = havMeters(lat, lng, st.lat, st.lng);
+        if (d < bestDist) {
+          bestDist = d;
+          best = st;
+        }
+      }
+      const stopName = pickText(best.name_en, best.name_tc, lang);
+      if (!isManualTap && bestDist > 3000) return;
+      setSelectedSeq(best.seq);
+      setInfoStopId(null);
+      focusSeqRef.current += 1;
+      setFocusTarget({ lat: best.lat, lng: best.lng, zoom: 16, seq: focusSeqRef.current });
+      window.setTimeout(() => {
+        const el = rowRefs.current[best.seq];
+        el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }, 60);
+      if (bestDist <= 3000) {
+        onShowToast?.(c.routeGpsNearest(stopName, Math.round(bestDist)));
+      } else if (isManualTap) {
+        onShowToast?.(c.routeGpsClosestKm(stopName, (bestDist / 1000).toFixed(1)));
+      }
+    },
+    [c, lang, onShowToast]
+  );
+
+  const stopsListRef = useRef<MapStopMarker[]>(stopsList);
+  useEffect(() => {
+    stopsListRef.current = stopsList;
+  }, [stopsList]);
+
+  const requestRouteGps = useCallback(
+    (isManualTap: boolean) => {
+      if (typeof navigator === 'undefined' || !navigator.geolocation) {
+        setUserGps((g) => ({ ...g, status: 'denied' }));
+        if (isManualTap) onShowToast?.(c.gpsDenied);
+        return;
+      }
+      setUserGps((g) => ({ ...g, status: 'locating' }));
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const lat = pos.coords.latitude;
+          const lng = pos.coords.longitude;
+          setUserGps({
+            lat,
+            lng,
+            accuracy: pos.coords.accuracy || 25,
+            status: 'granted',
+          });
+          const curStops = stopsListRef.current;
+          if (curStops.length > 0) {
+            snapToNearestStop(lat, lng, curStops, isManualTap);
+          } else if (!isManualTap) {
+            pendingAutoGpsRef.current = { lat, lng };
+          }
+        },
+        () => {
+          setUserGps((g) => ({ ...g, status: 'denied' }));
+          if (isManualTap) onShowToast?.(c.gpsDenied);
+        },
+        {
+          enableHighAccuracy: isManualTap,
+          timeout: isManualTap ? 8000 : 5000,
+          maximumAge: isManualTap ? 15000 : 60000,
+        }
+      );
+    },
+    [c.gpsDenied, onShowToast, snapToNearestStop]
+  );
+
+  useEffect(() => {
+    if (!autoLocateOnEnter) {
+      autoLocatedRouteRef.current = null;
+      pendingAutoGpsRef.current = null;
+      return;
     }
-  };
+    if (autoLocatedRouteRef.current === route.id) return;
+    autoLocatedRouteRef.current = route.id;
+    pendingAutoGpsRef.current = null;
+    requestRouteGps(false);
+  }, [route.id, autoLocateOnEnter, requestRouteGps]);
+
+  useEffect(() => {
+    if (pendingAutoGpsRef.current && stopsList.length > 0) {
+      const pending = pendingAutoGpsRef.current;
+      pendingAutoGpsRef.current = null;
+      snapToNearestStop(pending.lat, pending.lng, stopsList, false);
+    }
+  }, [stopsList, snapToNearestStop]);
 
   const routeFavId = `route:${route.id}`;
   const isRouteSaved = favourites.some((f) => f.id === routeFavId);
@@ -620,8 +738,11 @@ export const RouteDetail: React.FC<RouteDetailProps> = ({
               provenance={hydratedProvenance || shapeEntry?.prov}
               routeStops={stopsList}
               selectedSeq={selectedSeq}
-              onSelectSeq={(seq) => selectStopAndScroll(seq, true)}
+              onSelectSeq={(seq) => selectStopAndScroll(seq, true, false)}
               centerTarget={focusTarget}
+              userGps={userGps}
+              onRequestGps={() => requestRouteGps(true)}
+              gpsBottomOffsetPx={28}
               fitKey={`${cityId}:${route.id}:${shapeEntry ? 'shaped' : hydratedStops ? 'hyd' : 'stops'}:${isWide ? 'w' : 'n'}`}
             />
           </div>
@@ -814,14 +935,14 @@ export const RouteDetail: React.FC<RouteDetailProps> = ({
                         }}
                       >
                         {/* Live Arrivals Header + Timestamp + Refresh */}
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--gq-ink)' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 5, color: 'var(--gq-ink)', whiteSpace: 'nowrap', flexShrink: 0 }}>
                             <AsteriskIcon size={13} />
-                            <span style={{ fontSize: 13.5, fontWeight: 500 }}>{c.liveArrivalsTitle}</span>
+                            <span style={{ fontSize: 13, fontWeight: 500, whiteSpace: 'nowrap' }}>{c.liveArrivalsTitle}</span>
                           </div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
                             {lastUpdatedAt && !etaResult?.unavailable && (
-                              <span className="gq-mono" style={{ fontSize: 11.5, color: 'var(--gq-secondary)' }}>
+                              <span className="gq-mono" style={{ fontSize: 11, color: 'var(--gq-secondary)', whiteSpace: 'nowrap' }}>
                                 {c.updatedAtLabel} {formatClockTime(lastUpdatedAt)}
                               </span>
                             )}
@@ -833,7 +954,7 @@ export const RouteDetail: React.FC<RouteDetailProps> = ({
                                 aria-label={c.etaModeSwitchAria}
                                 onClick={onToggleEtaDisplayMode}
                                 className="gq-chip gq-chip--outlined gq-mono"
-                                style={{ height: 24, padding: '0 8px', fontSize: 11.5, gap: 4, flexShrink: 0 }}
+                                style={{ height: 28, padding: '0 7px', fontSize: 11, gap: 3, flexShrink: 0 }}
                               >
                                 <span style={{ color: etaDisplayMode === 'countdown' ? 'var(--gq-ink)' : 'var(--gq-tertiary)', fontWeight: etaDisplayMode === 'countdown' ? 500 : 400 }}>
                                   {c.etaModeCountdown}
@@ -846,11 +967,20 @@ export const RouteDetail: React.FC<RouteDetailProps> = ({
                             )}
                             <button
                               type="button"
+                              data-route-refresh="true"
                               aria-label={c.refreshNow}
                               onClick={refreshNow}
                               disabled={isRefreshing}
                               className="gq-chip gq-chip--outlined"
-                              style={{ height: 24, padding: '0 7px', fontSize: 11.5, gap: 4 }}
+                              style={{
+                                width: 28,
+                                height: 28,
+                                padding: 0,
+                                fontSize: 11.5,
+                                justifyContent: 'center',
+                                alignItems: 'center',
+                                flexShrink: 0,
+                              }}
                             >
                               <RefreshIcon size={12} />
                             </button>

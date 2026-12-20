@@ -222,46 +222,62 @@ export const ToastPill: React.FC<ToastPillProps> = ({ message, onDismiss }) => {
   if (!message) return null;
   return (
     <div
-      role="status"
-      aria-live="polite"
-      data-toast-pill="true"
-      className="gq-blur-fade"
       style={{
         position: 'fixed',
-        top: 'calc(16px + env(safe-area-inset-top, 0px))',
-        left: '50%',
-        transform: 'translateX(-50%)',
+        bottom: 'calc(var(--bottom-bar-height) + var(--nav-bottom-pad) + 14px)',
+        left: 16,
+        right: 16,
+        display: 'flex',
+        justifyContent: 'center',
+        pointerEvents: 'none',
         zIndex: 9500,
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: 10,
-        padding: '9px 14px',
-        borderRadius: 'var(--gq-radius)',
-        background: 'var(--gq-module)',
-        border: '1px solid var(--gq-outline)',
-        color: 'var(--gq-ink)',
-        fontSize: 13,
-        fontWeight: 400,
-        maxWidth: 'calc(100vw - 40px)',
       }}
     >
-      <span className="gq-dot-live" aria-hidden="true" />
-      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{message}</span>
-      <button
-        type="button"
-        aria-label="Dismiss"
-        onClick={onDismiss}
+      <div
+        role="status"
+        aria-live="polite"
+        data-toast-pill="true"
+        className="gq-blur-fade"
         style={{
-          border: 'none',
-          background: 'transparent',
-          color: 'var(--gq-secondary)',
-          padding: 2,
+          pointerEvents: 'auto',
           display: 'inline-flex',
           alignItems: 'center',
+          gap: 10,
+          padding: '8px 12px',
+          borderRadius: 'var(--gq-radius)',
+          background: 'var(--gq-module)',
+          border: '1px solid var(--gq-outline)',
+          color: 'var(--gq-ink)',
+          fontSize: 13,
+          fontWeight: 400,
+          maxWidth: '100%',
+          boxSizing: 'border-box',
         }}
       >
-        <CloseIcon size={13} />
-      </button>
+        <span className="gq-dot-live" aria-hidden="true" />
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
+          {message}
+        </span>
+        <button
+          type="button"
+          aria-label="Dismiss"
+          onClick={onDismiss}
+          style={{
+            border: 'none',
+            background: 'transparent',
+            color: 'var(--gq-secondary)',
+            width: 22,
+            height: 22,
+            padding: 0,
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            flexShrink: 0,
+          }}
+        >
+          <CloseIcon size={13} />
+        </button>
+      </div>
     </div>
   );
 };

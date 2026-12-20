@@ -27,6 +27,31 @@ function modeForOp(op: OperatorCode, cityMode?: PlannerModeFilter): PlannerModeF
 }
 
 /** Instant synchronous autocomplete across local stops, stations, and quick corridor landmarks. */
+/**
+ * Fare for boarding a route at stop index i1, always a number or null. Bus routes carry a
+ * per-stop numeric `fares` array; ferries carry a list of fare-table objects (first entry is
+ * the adult ordinary single fare); some operators only have a flat `fare`.
+ */
+function legFare(r: any, i1: number): number | null {
+  const num = (v: unknown): number | null => {
+    const n = typeof v === 'number' ? v : typeof v === 'string' ? parseFloat(v) : NaN;
+    return Number.isFinite(n) ? n : null;
+  };
+  const fares = r?.fares;
+  if (Array.isArray(fares) && fares.length) {
+    const at = fares[i1];
+    if (at != null && typeof at !== 'object') {
+      const n = num(at);
+      if (n != null) return n;
+    }
+    if (typeof fares[0] === 'object' && fares[0] && 'fare' in fares[0]) {
+      const n = num((fares[0] as { fare: unknown }).fare);
+      if (n != null) return n;
+    }
+  }
+  return num(r?.fare) ?? num(r?.adultFare);
+}
+
 export function searchLocalPlaces(
   store: ReferenceStore,
   query: string,
@@ -348,10 +373,7 @@ export function computeMultiModalPlans(
         : r.operator === 'TRAM'
         ? Math.max(5, Math.round(count * 1.9))
         : Math.max(4, Math.round(count * 2.1 + dist / 950));
-    const fare =
-      r.fares && r.fares[i1] != null
-        ? r.fares[i1]
-        : r.fare ?? r.adultFare ?? null;
+    const fare = legFare(r, i1);
     return {
       mode: modeForOp(r.operator),
       operator: r.operator,
@@ -615,7 +637,7 @@ export function computeMultiModalPlans(
             totalMinutes: l1.minutes + l2.minutes + 5 + Math.round(walkM / WALK_M_PER_MIN),
             walkMeters: walkM,
             transfers: 1,
-            totalFare: l1.fare != null && l2.fare != null ? Number((l1.fare + l2.fare).toFixed(1)) : l1.fare ?? l2.fare ?? null,
+            totalFare: l1.fare != null && l2.fare != null ? Number((Number(l1.fare) + Number(l2.fare)).toFixed(1)) : l1.fare ?? l2.fare ?? null,
             firstEtaMinutes: null,
           });
         }

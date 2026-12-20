@@ -43,7 +43,7 @@ export const CITY_LIST: CityConfig[] = [
     center: { lat: 22.3193, lng: 114.1694 },
     zoom: 15,
     radiusKm: 90,
-    modes: ['recent', 'all', 'bus', 'minibus', 'mtr', 'lrt', 'tram', 'ferry'],
+    modes: ['nearby', 'recent', 'all', 'bus', 'minibus', 'mtr', 'lrt', 'tram', 'ferry'],
     currency: '$',
     countryCode: 'hk',
     viewbox: '113.82,22.58,114.45,22.14',
@@ -107,7 +107,7 @@ export const CITY_LIST: CityConfig[] = [
     center: { lat: 51.5074, lng: -0.1278 },
     zoom: 13,
     radiusKm: 120,
-    modes: ['recent', 'all', 'bus', 'mtr', 'lrt', 'tram', 'ferry'],
+    modes: ['nearby', 'recent', 'all', 'bus', 'mtr', 'lrt', 'tram', 'ferry'],
     modeLabels: {
       mtr: { en: 'Tube & Rail', tc: '地鐵及鐵路' },
       lrt: { en: 'DLR', tc: 'DLR 輕軌' },
@@ -167,7 +167,7 @@ export const CITY_LIST: CityConfig[] = [
     center: { lat: 1.3521, lng: 103.8198 },
     zoom: 13,
     radiusKm: 120,
-    modes: ['recent', 'all', 'bus', 'mtr'],
+    modes: ['nearby', 'recent', 'all', 'bus', 'mtr'],
     modeLabels: {
       mtr: { en: 'MRT / LRT', tc: '地鐵 / 輕軌' },
     },
@@ -225,7 +225,7 @@ export const CITY_LIST: CityConfig[] = [
     center: { lat: 25.0478, lng: 121.5170 },
     zoom: 14,
     radiusKm: 120,
-    modes: ['recent', 'all', 'bus', 'mtr'],
+    modes: ['nearby', 'recent', 'all', 'bus', 'mtr'],
     modeLabels: {
       bus: { en: 'Bus', tc: '公車' },
       mtr: { en: 'MRT', tc: '捷運' },
@@ -284,7 +284,7 @@ export const CITY_LIST: CityConfig[] = [
     center: { lat: 37.5665, lng: 126.9780 },
     zoom: 13,
     radiusKm: 120,
-    modes: ['recent', 'all', 'bus', 'mtr'],
+    modes: ['nearby', 'recent', 'all', 'bus', 'mtr'],
     modeLabels: {
       mtr: { en: 'Subway', tc: '地鐵' },
     },
@@ -342,7 +342,7 @@ export const CITY_LIST: CityConfig[] = [
     center: { lat: -33.8688, lng: 151.2093 },
     zoom: 14,
     radiusKm: 120,
-    modes: ['recent', 'all', 'bus', 'mtr', 'tram', 'ferry'],
+    modes: ['nearby', 'recent', 'all', 'bus', 'mtr', 'tram', 'ferry'],
     modeLabels: {
       mtr: { en: 'Train & Metro', tc: '火車及地鐵' },
       tram: { en: 'Light Rail', tc: '輕軌' },
@@ -401,7 +401,7 @@ export const CITY_LIST: CityConfig[] = [
     center: { lat: -37.8136, lng: 144.9631 },
     zoom: 14,
     radiusKm: 120,
-    modes: ['recent', 'all', 'bus', 'mtr', 'tram'],
+    modes: ['nearby', 'recent', 'all', 'bus', 'mtr', 'tram'],
     modeLabels: {
       mtr: { en: 'Train', tc: '火車' },
       tram: { en: 'Tram', tc: '電車' },

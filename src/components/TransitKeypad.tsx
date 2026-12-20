@@ -37,25 +37,31 @@ export const TransitKeypad: React.FC<TransitKeypadProps> = ({
         width: '100%',
         background: 'var(--gq-module)',
         borderTop: '1px solid var(--gq-hairline)',
-        padding: '6px 12px',
+        padding: '8px 12px 10px',
+        boxSizing: 'border-box',
+        overflow: 'hidden',
         zIndex: 20,
       }}
     >
       <div
         style={{
           maxWidth: 480,
+          width: '100%',
           margin: '0 auto',
-          height: 220,
           display: 'grid',
-          gridTemplateColumns: '60% 40%',
+          gridTemplateColumns: 'minmax(0, 3fr) minmax(0, 2fr)',
           gap: 6,
+          alignItems: 'stretch',
+          boxSizing: 'border-box',
         }}
       >
         {/* Left ~60%: Phone-order 3x4 digit pad */}
         <div
           style={{
+            minWidth: 0,
+            width: '100%',
             display: 'grid',
-            gridTemplateColumns: 'repeat(3, 1fr)',
+            gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
             gridTemplateRows: 'repeat(4, 52px)',
             gap: 4,
           }}
@@ -69,8 +75,10 @@ export const TransitKeypad: React.FC<TransitKeypadProps> = ({
               className="gq-mono gq-interactive"
               style={{
                 height: 52,
+                minWidth: 0,
+                boxSizing: 'border-box',
                 borderRadius: 'var(--gq-radius)',
-                border: '1px solid transparent',
+                border: '1px solid var(--gq-outline)',
                 background: 'var(--gq-chip)',
                 color: 'var(--gq-ink)',
                 fontSize: 22,
@@ -92,6 +100,8 @@ export const TransitKeypad: React.FC<TransitKeypadProps> = ({
             className="gq-interactive"
             style={{
               height: 52,
+              minWidth: 0,
+              boxSizing: 'border-box',
               borderRadius: 'var(--gq-radius)',
               border: '1px solid var(--gq-outline)',
               background: 'transparent',
@@ -117,8 +127,10 @@ export const TransitKeypad: React.FC<TransitKeypadProps> = ({
             className="gq-mono gq-interactive"
             style={{
               height: 52,
+              minWidth: 0,
+              boxSizing: 'border-box',
               borderRadius: 'var(--gq-radius)',
-              border: '1px solid transparent',
+              border: '1px solid var(--gq-outline)',
               background: 'var(--gq-chip)',
               color: 'var(--gq-ink)',
               fontSize: 22,
@@ -141,8 +153,10 @@ export const TransitKeypad: React.FC<TransitKeypadProps> = ({
             className="gq-interactive"
             style={{
               height: 52,
+              minWidth: 0,
+              boxSizing: 'border-box',
               borderRadius: 'var(--gq-radius)',
-              border: '1px solid transparent',
+              border: '1px solid var(--gq-outline)',
               background: 'var(--gq-chip)',
               color: 'var(--gq-ink)',
               display: 'flex',
@@ -159,12 +173,16 @@ export const TransitKeypad: React.FC<TransitKeypadProps> = ({
           className="no-scrollbar"
           data-keypad-letters="true"
           style={{
+            minWidth: 0,
+            width: '100%',
             height: 220,
+            maxHeight: 220,
             overflowY: 'auto',
             display: 'grid',
-            gridTemplateColumns: 'repeat(2, 1fr)',
+            gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
             gridAutoRows: 52,
             gap: 4,
+            paddingRight: 0,
             alignContent: 'start',
           }}
         >
@@ -177,6 +195,8 @@ export const TransitKeypad: React.FC<TransitKeypadProps> = ({
               className="gq-mono gq-interactive"
               style={{
                 height: 52,
+                minWidth: 0,
+                boxSizing: 'border-box',
                 borderRadius: 'var(--gq-radius)',
                 border: '1px solid var(--gq-outline)',
                 background: 'transparent',

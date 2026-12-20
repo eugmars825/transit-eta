@@ -246,7 +246,9 @@ export function filterRoutes(
   const q = opts.query.trim().toUpperCase();
   let pool: TransitRoute[] = [];
 
-  if (opts.modeTab === 'recent') {
+  if (opts.modeTab === 'nearby') {
+    pool = [...store.routes];
+  } else if (opts.modeTab === 'recent') {
     const seen = new Set<string>();
     for (const rid of opts.recentRouteIds) {
       if (seen.has(rid)) continue;
@@ -362,6 +364,158 @@ export function filterRoutes(
   }
 
   return { routes: filtered, validNextLetters };
+}
+
+export interface NearbyRouteEntry {
+  route: TransitRoute;
+  stop: StopPoint | null;
+  seq: number;
+  distanceM: number | null;
+}
+
+export function findNearbyRoutes(
+  store: ReferenceStore,
+  lat: number,
+  lng: number,
+  opts?: { query?: string; limit?: number }
+): { entries: NearbyRouteEntry[]; validNextLetters: string[] } {
+  const q = (opts?.query || '').trim().toUpperCase();
+  const limit = opts?.limit ?? 120;
+  const bestByRouteId = new Map<string, NearbyRouteEntry>();
+
+  // Helper to update best closest stop for a given route
+  const consider = (route: TransitRoute, stop: StopPoint, seq: number, distanceM: number) => {
+    const prev = bestByRouteId.get(route.id);
+    if (!prev || prev.distanceM == null || distanceM < prev.distanceM) {
+      bestByRouteId.set(route.id, { route, stop, seq, distanceM: Math.round(distanceM) });
+    }
+  };
+
+  // Pass 1: Use pre-indexed physicalStops sorted by distance (fast for HK and large cities)
+  if (store.physicalStops.length > 0) {
+    const sortedStops: { ps: PhysicalStop; d: number }[] = [];
+    for (const ps of store.physicalStops) {
+      if (ps.lat == null || ps.lng == null) continue;
+      sortedStops.push({ ps, d: havMeters(lat, lng, ps.lat, ps.lng) });
+    }
+    sortedStops.sort((a, b) => a.d - b.d);
+
+    const maxScan = Math.min(sortedStops.length, 80);
+    for (let i = 0; i < maxScan; i++) {
+      const { ps, d } = sortedStops[i];
+      if (bestByRouteId.size >= 60 && d > 5000) break;
+      for (const rid of ps.routeIds) {
+        if (bestByRouteId.has(rid)) continue;
+        const route = store.routesById.get(rid);
+        if (!route) continue;
+        let bestStop: StopPoint | null = null;
+        let bestSeq = 1;
+        let bestStopDist = d;
+        const opMap = store.stopsByOp[route.operator] || {};
+        if (route.stops.length > 0) {
+          let foundMin = Infinity;
+          for (let sIdx = 0; sIdx < route.stops.length; sIdx++) {
+            const sid = route.stops[sIdx];
+            const st = opMap[sid] || store.allStopsById.get(sid);
+            if (!st || st.lat == null || st.lng == null) continue;
+            const sd = havMeters(lat, lng, st.lat, st.lng);
+            if (sd < foundMin) {
+              foundMin = sd;
+              bestStop = st;
+              bestSeq = sIdx + 1;
+            }
+          }
+          if (bestStop) bestStopDist = foundMin;
+        }
+        if (!bestStop) {
+          bestStop = {
+            id: ps.stopRefs?.[0]?.stopId || ps.id,
+            name_en: ps.name_en,
+            name_tc: ps.name_tc,
+            lat: ps.lat,
+            lng: ps.lng,
+          };
+        }
+        consider(route, bestStop, bestSeq, bestStopDist);
+      }
+    }
+  }
+
+  // Pass 2: If fewer than 20 unique routes found (e.g. cities without complete physicalStops links), scan routes directly
+  if (bestByRouteId.size < 20) {
+    for (const route of store.routes) {
+      if (bestByRouteId.has(route.id)) continue;
+      if (!route.stops || route.stops.length === 0) continue;
+      const opMap = store.stopsByOp[route.operator] || {};
+      let bestStop: StopPoint | null = null;
+      let bestSeq = 1;
+      let bestDist = Infinity;
+      for (let sIdx = 0; sIdx < route.stops.length; sIdx++) {
+        const sid = route.stops[sIdx];
+        const st = opMap[sid] || store.allStopsById.get(sid);
+        if (!st || st.lat == null || st.lng == null) continue;
+        const d = havMeters(lat, lng, st.lat, st.lng);
+        if (d < bestDist) {
+          bestDist = d;
+          bestStop = st;
+          bestSeq = sIdx + 1;
+        }
+      }
+      if (bestStop) {
+        consider(route, bestStop, bestSeq, bestDist);
+      }
+    }
+  }
+
+  let pool: NearbyRouteEntry[] = Array.from(bestByRouteId.values());
+
+  // Pass 3: Absolute non-empty fallback for routes whose stops aren't hydrated yet
+  if (pool.length === 0 && store.routes.length > 0) {
+    pool = [...store.routes]
+      .sort(compareRoutes)
+      .slice(0, Math.min(40, store.routes.length))
+      .map((route) => ({ route, stop: null, seq: 1, distanceM: null }));
+  }
+
+  pool.sort((a, b) => {
+    const da = a.distanceM ?? 1e9;
+    const db = b.distanceM ?? 1e9;
+    if (da !== db) return da - db;
+    return compareRoutes(a.route, b.route);
+  });
+
+  const nextLetters = new Set<string>();
+  const prefixPool = q ? pool.filter((e) => e.route.route.toUpperCase().startsWith(q)) : pool;
+  for (const e of prefixPool) {
+    const code = e.route.route.toUpperCase();
+    if (code.length > q.length) {
+      const ch = code[q.length];
+      if (/^[A-Z]$/.test(ch)) nextLetters.add(ch);
+    }
+  }
+
+  let filtered = pool;
+  if (q) {
+    filtered = pool.filter((e) => {
+      const r = e.route;
+      const code = r.route.toUpperCase();
+      if (code.startsWith(q) || code.includes(q)) return true;
+      const stopHay = e.stop ? `${e.stop.name_en} ${e.stop.name_tc}` : '';
+      const hay = `${r.orig_en} ${r.dest_en} ${r.orig_tc} ${r.dest_tc} ${stopHay}`.toUpperCase();
+      return hay.includes(q);
+    });
+    filtered.sort((a, b) => {
+      const ae = a.route.route.toUpperCase() === q ? 0 : 1;
+      const be = b.route.route.toUpperCase() === q ? 0 : 1;
+      if (ae !== be) return ae - be;
+      return (a.distanceM ?? 1e9) - (b.distanceM ?? 1e9);
+    });
+  }
+
+  return {
+    entries: filtered.slice(0, limit),
+    validNextLetters: Array.from(nextLetters).sort(),
+  };
 }
 
 export function findPhysicalStopsNear(
