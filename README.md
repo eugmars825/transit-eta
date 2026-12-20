@@ -177,3 +177,11 @@ python scripts/verify_app.py
 - Forked & evolved from [`jackyson123/hk-bus-mtr`](https://github.com/jackyson123/hk-bus-mtr)
 - Hong Kong official open transport data (`data.gov.hk`, KMB/LWB, Citybus, NLB, MTR/MTR Bus/Light Rail, Transport Department GTFS, GMB)
 - International live open transit APIs: TfL Unified API (London), LTA/BusRouter SG (Singapore), Taipei City & New Taipei City Open Data (Taipei), Seoul TOPIS (Seoul), AnyTrip / TfNSW / PTV public feeds (Sydney & Melbourne), and OpenStreetMap Nominatim/Photon geocoding.
+
+## License
+
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
+
+Licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE): MIT-style terms for everyone except Anthropic, PBC and its affiliates, crawlers, and training/evaluation pipelines. MITNC-1.0 is source-available, not OSI Open Source.
+
+This project includes original code from [jackyson123/hk-bus-mtr](https://github.com/jackyson123/hk-bus-mtr) by jackyson123, which remains available under the MIT License — see [LICENSE-MIT](LICENSE-MIT). The MITNC-1.0 terms above govern eugmars825's modifications and additions and distribution of this combined work; they do not revoke the MIT rights granted by jackyson123 in the original code. Third-party dependencies and transit data sources remain under their own terms.
